@@ -1,0 +1,43 @@
+# Forever beta test checklist
+
+Record the exact client build with `/dump GetBuildInfo()` before each pass. This port was prepared for `1.60.1.69977` / interface `16001`; beta API behavior can change between builds.
+
+## P0 smoke pass
+
+- Fresh install with **Load out of date AddOns** disabled.
+- Enable `/console scriptErrors 1`, reload, and confirm zero Lua or taint errors.
+- Confirm the AddOns list, options title, chat prefix, and SavedVariables all say **Raid Mana Forever**.
+- Test solo → party → raid → leave group; auto-group visibility must follow the roster.
+- Include a mana user and a Warrior or Rogue; only mana users should appear.
+- Include two players with the same first name and different surnames; rows, overrides, alerts, and synchronization must remain distinct.
+- Enter ordinary combat and a dungeon encounter. Percentages should remain visible; the header should switch to `analysis restricted` whenever Blizzard makes group mana secret. No arithmetic/secret-value error is acceptable.
+
+## Readable-data behavior
+
+- Compare displayed percentages with Blizzard unit frames.
+- Cross 70%, 40%, 25%, 20%, and 10% thresholds.
+- Verify weighted/mean averages and low/high sorting.
+- Cause an 8%+ mana drop; the drop marker should clear after about three seconds.
+- Kill, resurrect, disconnect, and reconnect a mana user.
+- Confirm dead players show `DEAD`, sort last, and never trigger alerts.
+- Confirm LOW/CRITICAL alerts fire once per crossing and respect hysteresis/cooldown.
+
+## Roles and synchronization
+
+- Set/remove/clear roles from the UI and slash commands as leader.
+- Confirm a non-leader cannot change shared overrides.
+- Join with a second addon client and verify one alert sender is elected.
+- Fill a large raid with long full names and verify the late joiner receives every override; no addon message may exceed 255 bytes.
+- Repeat after chat/addon restrictions end to verify synchronization recovers on the next roster update or peer ping.
+
+## Druid coverage
+
+- At beta level 20/30, confirm no druid is marked Innervate-ready and no alert suggests Innervate.
+- Test Bear, Aquatic, Cat, and Travel Form visibility as they become available.
+- Innervate casts, its active aura, Moonkin/Dire Bear handling, and the real six-minute cooldown require level 40 and cannot be fully verified in the current level-20/30 phases.
+
+## Persistence and packaging
+
+- Verify settings after `/reload`, normal logout/login, and a full cold restart.
+- Test the packaged zip with no other addons installed; only the optional minimap button may be absent.
+- Recheck the interface number before every beta release and before launch.

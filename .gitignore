@@ -1,0 +1,6 @@
+*.zip
+*.rar
+.DS_Store
+Thumbs.db
+.vscode/
+.omx/

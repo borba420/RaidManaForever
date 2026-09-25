@@ -1,0 +1,18 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Parse Lua source
+        run: npx --yes luaparse RaidManaForever.lua > /dev/null
+      - name: Run mocked Forever smoke tests
+        run: npx --yes --package fengari-node-cli fengari tests/smoke.lua
