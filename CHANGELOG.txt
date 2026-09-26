@@ -1,5 +1,14 @@
 Raid Mana Forever Changelog
 
+v0.1.0-beta.2
+- Fixed Forever's restricted 0-1 mana fraction displaying as 1.0% at full mana by applying the native secret-safe ScaleTo100 curve.
+- Added a dependency-free native minimap button with left-click visibility, right-click options, and drag positioning.
+- Added an AddOn Compartment entry that opens the options panel.
+- Queued healer alerts so simultaneous LOW/CRITICAL messages remain ordered, spaced, and expire when stale.
+- Widened the mana and role windows and isolated value columns to prevent name/percentage overlap.
+- Unified automatic and manual HEALER/TANK/DAMAGER resolution and shows the resolved AUTO role in the override panel.
+- Updated compatibility verification for Forever beta build 1.60.1.70009.
+
 v0.1.0-beta.1
 - Initial World of Warcraft: Forever beta port (interface 16001 / camelot).
 - Replaced legacy spell and aura access with Forever-compatible APIs.

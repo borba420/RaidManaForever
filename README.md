@@ -2,7 +2,7 @@
 
 ![Raid Mana Forever logo](RaidManaForever.png)
 
-Raid Mana Forever is a lightweight party/raid mana overview for World of Warcraft: Forever. This beta port is based on RaidManaTBC v1.0.12 and targets the current Forever beta client (`1.60.1.69977`, interface `16001`).
+Raid Mana Forever is a lightweight party/raid mana overview for World of Warcraft: Forever. This beta port is based on RaidManaTBC v1.0.12 and targets the current Forever beta client (`1.60.1.70009`, interface `16001`).
 
 ## Forever compatibility
 
@@ -18,9 +18,9 @@ The addon uses `C_Spell`, `C_UnitAuras`, `C_ChatInfo`, full first-name/surname i
 1. Copy the `RaidManaForever` folder into `_classic_beta_/Interface/AddOns/`.
 2. Start World of Warcraft: Forever and enable **Raid Mana Forever** in the AddOns list.
 3. Enable Lua error display while testing: `/console scriptErrors 1`.
-4. Use `/raidmana options` or `/rmana options` in game.
+4. Right-click the Raid Mana Forever minimap button, use the AddOn Compartment, or enter `/raidmana options`.
 
-The core frame has no external dependency. The minimap button activates only when LibStub, LibDataBroker-1.1, and LibDBIcon-1.0 are available from another installed addon.
+The core frame and minimap button have no external dependency. When LibDataBroker and LibDBIcon are already available, the addon integrates with them; otherwise it creates its own draggable minimap button.
 
 ## Commands
 

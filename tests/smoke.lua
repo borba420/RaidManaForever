@@ -1,4 +1,5 @@
 local secretMana = {}
+local secretFraction = {}
 local secretPercent = {}
 local secretAura = {}
 local restrictionsEnabled = false
@@ -44,6 +45,15 @@ local units = {
 
 local function noop() end
 
+local function newTexture()
+  local texture = {}
+  function texture:SetTexture(value) self.texture = value end
+  function texture:SetSize(width, height) self.width, self.height = width, height end
+  function texture:SetPoint(...) self.point = { ... } end
+  function texture:SetTexCoord(...) self.texCoord = { ... } end
+  return texture
+end
+
 local function newFontString()
   local fontString = { shown = false }
   function fontString:SetJustifyH(value) self.justify = value end
@@ -56,8 +66,13 @@ local function newFontString()
   function fontString:SetTextColor(...) self.color = { ... } end
   function fontString:SetFormattedText(formatString, value)
     if value == secretPercent then
-      self.text = "<secret-percent>"
+      self.text = "100.0%"
       self.formattedSecret = true
+      self.formattedScaled = true
+    elseif value == secretFraction then
+      self.text = "1.0%"
+      self.formattedSecret = true
+      self.formattedScaled = false
     else
       self.text = string.format(formatString, value)
       self.formattedSecret = false
@@ -86,9 +101,12 @@ local function newFrame(name)
   function frame:ClearAllPoints() self.point = {} end
   function frame:SetScale(value) self.scale = value end
   function frame:SetFrameStrata(value) self.strata = value end
+  function frame:SetFrameLevel(value) self.frameLevel = value end
+  function frame:GetFrameLevel() return self.frameLevel or 1 end
   function frame:SetMovable(value) self.movable = value end
   function frame:EnableMouse(value) self.mouseEnabled = value end
   function frame:RegisterForDrag(...) self.dragButtons = { ... } end
+  function frame:RegisterForClicks(...) self.clickButtons = { ... } end
   function frame:SetClampedToScreen(value) self.clamped = value end
   function frame:SetBackdrop(value) self.backdrop = value end
   function frame:SetBackdropColor(...) self.backdropColor = { ... } end
@@ -98,15 +116,25 @@ local function newFrame(name)
   function frame:RegisterEvent(eventName) self.events[eventName] = true return true end
   function frame:Show() self.shown = true end
   function frame:Hide() self.shown = false end
+  function frame:SetShown(value) self.shown = value end
   function frame:IsShown() return self.shown end
   function frame:StartMoving() self.moving = true end
   function frame:StopMovingOrSizing() self.moving = false end
   function frame:SetText(value) self.text = value end
   function frame:SetEnabled(value) self.enabled = value end
+  function frame:SetHighlightTexture(value) self.highlightTexture = value end
+  function frame:GetCenter() return 100, 100 end
+  function frame:GetEffectiveScale() return 1 end
   function frame:CreateFontString()
     local fontString = newFontString()
     self.fontStrings[#self.fontStrings + 1] = fontString
     return fontString
+  end
+  function frame:CreateTexture()
+    local texture = newTexture()
+    self.textures = self.textures or {}
+    self.textures[#self.textures + 1] = texture
+    return texture
   end
 
   if name then
@@ -118,6 +146,7 @@ end
 
 function CreateFrame(_, name) return newFrame(name) end
 UIParent = newFrame("UIParent")
+Minimap = newFrame("Minimap")
 BackdropTemplateMixin = {}
 DEFAULT_CHAT_FRAME = { AddMessage = noop }
 SlashCmdList = {}
@@ -126,7 +155,8 @@ RAID_CLASS_COLORS = {
   PRIEST = { r = 1, g = 1, b = 1 },
   WARRIOR = { r = 0.78, g = 0.61, b = 0.43 },
 }
-Enum = { PowerType = { Mana = 0 } }
+Enum = { PowerType = { Mana = 0 }, LuaCurveType = { Linear = 0 } }
+CurveConstants = { ScaleTo100 = {} }
 Constants = {
   CharacterNameSeparatorConsts = {
     CHARACTERNAME_SURNAME_SEPARATOR = "-",
@@ -138,11 +168,11 @@ function wipe(tbl)
 end
 
 function canaccessvalue(value)
-  return value ~= secretMana and value ~= secretPercent and value ~= secretAura
+  return value ~= secretMana and value ~= secretFraction and value ~= secretPercent and value ~= secretAura
 end
 
 function canaccesstable(value)
-  return value ~= secretMana and value ~= secretPercent and value ~= secretAura
+  return value ~= secretMana and value ~= secretFraction and value ~= secretPercent and value ~= secretAura
 end
 
 function GetTime() return now end
@@ -176,10 +206,13 @@ function UnitPower(unit)
   if restrictionsEnabled and (unit ~= "player" or restrictPlayer) then return secretMana end
   return units[unit].mana
 end
-function UnitPowerPercent(unit)
-  if restrictionsEnabled and (unit ~= "player" or restrictPlayer) then return secretPercent end
+function UnitPowerPercent(unit, _, _, curve)
+  if restrictionsEnabled and (unit ~= "player" or restrictPlayer) then
+    return curve == CurveConstants.ScaleTo100 and secretPercent or secretFraction
+  end
   local data = units[unit]
-  return data.maxMana > 0 and (data.mana / data.maxMana) * 100 or 0
+  local fraction = data.maxMana > 0 and data.mana / data.maxMana or 0
+  return curve == CurveConstants.ScaleTo100 and fraction * 100 or fraction
 end
 
 C_Spell = {
@@ -211,7 +244,7 @@ C_ChatInfo = {
     return 0
   end,
   SendChatMessage = function(message, channel)
-    chatMessages[#chatMessages + 1] = { message = message, channel = channel }
+    chatMessages[#chatMessages + 1] = { message = message, channel = channel, sentAt = now }
   end,
 }
 
@@ -234,6 +267,24 @@ assert(type(RaidManaForeverDB) == "table", "SavedVariables table was not initial
 assert(type(SlashCmdList.RAIDMANAFOREVER) == "function", "slash command was not registered")
 
 local mainFrame = assert(RaidManaForeverFrame, "main frame was not created")
+assert(mainFrame.width == 300, "main frame width was not expanded for Forever names")
+assert(mainFrame.fontStrings[2].width == 216 and mainFrame.fontStrings[3].width == 64, "name and value columns are not isolated")
+assert(mainFrame.fontStrings[2].wordWrap == false and mainFrame.fontStrings[3].wordWrap == false, "row columns can wrap and overlap")
+local minimapButton = assert(RaidManaForeverMinimapButton, "dependency-free minimap button was not created")
+local optionsFrame = assert(RaidManaForeverOptionsFrame, "options frame was not created")
+minimapButton.scripts.OnClick(minimapButton, "RightButton")
+assert(optionsFrame:IsShown(), "right-clicking the minimap button did not open options")
+minimapButton.scripts.OnClick(minimapButton, "RightButton")
+assert(not optionsFrame:IsShown(), "right-clicking the minimap button did not close options")
+RaidManaForever_OnAddonCompartmentClick("RaidManaForever", "LeftButton")
+assert(optionsFrame:IsShown(), "AddOn Compartment callback did not open options")
+RaidManaForever_OnAddonCompartmentClick("RaidManaForever", "LeftButton")
+assert(not optionsFrame:IsShown(), "AddOn Compartment callback did not close options")
+local wasMainShown = mainFrame:IsShown()
+minimapButton.scripts.OnClick(minimapButton, "LeftButton")
+assert(mainFrame:IsShown() ~= wasMainShown, "left-clicking the minimap button did not toggle the main frame")
+minimapButton.scripts.OnClick(minimapButton, "LeftButton")
+
 onEvent(eventFrame, "PLAYER_ENTERING_WORLD")
 onUpdate(eventFrame, 0.3)
 
@@ -250,8 +301,72 @@ assert(not combined:find("RDY", 1, true), "a level-20 druid was incorrectly mark
 units.party1.mana = 5
 onEvent(eventFrame, "UNIT_POWER_UPDATE", "party1", "MANA")
 onUpdate(eventFrame, 0.3)
-assert(#chatMessages >= 2, "healer threshold alerts did not fire in readable state")
+assert(#chatMessages == 0, "healer alerts overlapped instead of waiting for the message queue")
+now = now + 0.9
+onUpdate(eventFrame, 0.9)
+assert(#chatMessages == 1, "first queued healer alert was not sent in order")
+now = now + 0.2
+onUpdate(eventFrame, 0.2)
+assert(#chatMessages == 1, "healer alerts were sent without spacing")
+now = now + 1.3
+onUpdate(eventFrame, 1.3)
+assert(#chatMessages == 2, "second queued healer alert was not sent in order")
 assert(not chatMessages[#chatMessages].message:find("Innervate", 1, true), "low-level druid was suggested for Innervate")
+
+local sentAlertCount = #chatMessages
+units.party1.mana = 200
+onEvent(eventFrame, "UNIT_POWER_UPDATE", "party1", "MANA")
+onUpdate(eventFrame, 0.3)
+units.party1.mana = 5
+onEvent(eventFrame, "UNIT_POWER_UPDATE", "party1", "MANA")
+onUpdate(eventFrame, 0.3)
+SlashCmdList.RAIDMANAFOREVER("alerts off")
+now = now + 1.5
+onUpdate(eventFrame, 1.5)
+assert(#chatMessages == sentAlertCount, "queued healer alert was sent after alerts were disabled")
+SlashCmdList.RAIDMANAFOREVER("alerts on")
+
+local roleFrame = assert(RaidManaForeverRoleFrame, "role override frame was not created")
+assert(roleFrame.width == 340, "role window is too narrow for full Forever names")
+roleFrame:Show()
+roleFrame.scripts.OnShow()
+local priestRoleButton
+for _, frame in ipairs(allFrames) do
+  if frame.text and frame.text:find("Ada%-Ash") then priestRoleButton = frame break end
+end
+assert(priestRoleButton and priestRoleButton.text:find("AUTO:HEALER", 1, true), "automatic healer role was not shown")
+priestRoleButton.scripts.OnClick(priestRoleButton)
+assert(priestRoleButton.text:find("[HEALER]", 1, true), "role cycle did not set HEALER")
+priestRoleButton.scripts.OnClick(priestRoleButton)
+assert(priestRoleButton.text:find("[TANK]", 1, true), "role cycle did not set TANK")
+SlashCmdList.RAIDMANAFOREVER("set Ada-Ash dps")
+SlashCmdList.RAIDMANAFOREVER("view healers")
+onUpdate(eventFrame, 0.3)
+renderedText = {}
+for _, fontString in ipairs(mainFrame.fontStrings) do
+  if fontString.shown and fontString.text then renderedText[#renderedText + 1] = fontString.text end
+end
+combined = table.concat(renderedText, "\n")
+assert(not combined:find("Ada%-Ash"), "DAMAGER override remained in the healers view")
+SlashCmdList.RAIDMANAFOREVER("set Ada-Ash healer")
+onUpdate(eventFrame, 0.3)
+renderedText = {}
+for _, fontString in ipairs(mainFrame.fontStrings) do
+  if fontString.shown and fontString.text then renderedText[#renderedText + 1] = fontString.text end
+end
+combined = table.concat(renderedText, "\n")
+assert(combined:find("Ada%-Ash"), "HEALER override did not enter the healers view")
+SlashCmdList.RAIDMANAFOREVER("set Ada-Oak tank")
+SlashCmdList.RAIDMANAFOREVER("view all")
+onUpdate(eventFrame, 0.3)
+renderedText = {}
+for _, fontString in ipairs(mainFrame.fontStrings) do
+  if fontString.shown and fontString.text then renderedText[#renderedText + 1] = fontString.text end
+end
+combined = table.concat(renderedText, "\n")
+assert(combined:find("0:19:22:41", 1, true), "TANK override did not render the tank role icon")
+SlashCmdList.RAIDMANAFOREVER("clear")
+onUpdate(eventFrame, 0.3)
 
 raidRosterCount = 40
 for index = 1, 40 do
@@ -325,14 +440,23 @@ onEvent(eventFrame, "ADDON_RESTRICTION_STATE_CHANGED")
 onUpdate(eventFrame, 0.3)
 assert(mainFrame.fontStrings[1].text == "Mana (All): analysis restricted", "restricted header was not shown")
 local formattedSecret = false
+local formattedScaled = false
+local formattedUnscaled = false
 for _, fontString in ipairs(mainFrame.fontStrings) do
-  if fontString.formattedSecret then formattedSecret = true break end
+  if fontString.formattedSecret then
+    formattedSecret = true
+    if fontString.formattedScaled then
+      formattedScaled = true
+    else
+      formattedUnscaled = true
+    end
+  end
 end
 assert(formattedSecret, "secret mana percent was not passed to the protected UI sink")
+assert(formattedScaled and not formattedUnscaled, "secret mana fraction was not scaled from 0-1 to 0-100")
 
 raidRosterCount = 12
 onEvent(eventFrame, "GROUP_ROSTER_UPDATE")
-local roleFrame = assert(RaidManaForeverRoleFrame, "role override frame was not created")
 roleFrame:Show()
 roleFrame.scripts.OnShow()
 local pageText

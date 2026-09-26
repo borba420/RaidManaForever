@@ -12,6 +12,8 @@ local ADDON_MESSAGE_INTERVAL = 1.1
 local MAX_ADDON_MESSAGE_QUEUE = 100
 local MAX_NAME_KEY_LENGTH = 64
 local ALERT_COOLDOWN = 45
+local ALERT_MESSAGE_INTERVAL = 1.5
+local ALERT_MESSAGE_MAX_AGE = 10
 local DROP_MARKER_THRESHOLD = 8
 local DROP_MARKER_DURATION = 3
 local INNERVATE_SPELL_ID = 29166
@@ -73,11 +75,11 @@ local DEFAULTS = {
 }
 
 local LATEST_CHANGELOG = {
-  "v0.1.0-beta.1",
-  "- Initial World of Warcraft: Forever beta port.",
-  "- Uses the Forever spell/aura APIs and handles restricted combat data safely.",
-  "- Supports full first-name/surname identities.",
-  "- Corrected Innervate eligibility and the six-minute Forever cooldown.",
+  "v0.1.0-beta.2",
+  "- Fixed restricted mana percentages displaying 1.0%% instead of 100.0%%.",
+  "- Added a dependency-free minimap button and AddOn Compartment options entry.",
+  "- Spaced healer alerts through an ordered message queue.",
+  "- Improved row spacing and clarified automatic/manual role assignments.",
 }
 
 local db
@@ -102,6 +104,7 @@ local rolePreviousButton
 local roleNextButton
 local ldbObject
 local libDBIcon
+local nativeMinimapButton
 local previousPctByName = {}
 local recentDropUntilByName = {}
 local healerAlertStageByName = {}
@@ -113,6 +116,8 @@ local overrideSyncSequence = 0
 local lastOverrideFullSyncAt = 0
 local addonMessageQueue = {}
 local addonMessageElapsed = 0
+local healerAlertQueue = {}
+local healerAlertElapsed = 0
 local commElapsed = 0
 
 local function IsAccessibleValue(value)
@@ -176,6 +181,26 @@ local function BuildSpellSet(spellIds)
   end
   return set
 end
+
+local function CreateManaPercentCurve()
+  if CurveConstants and CurveConstants.ScaleTo100 then
+    return CurveConstants.ScaleTo100
+  end
+  if C_CurveUtil and C_CurveUtil.CreateCurve then
+    local curve = C_CurveUtil.CreateCurve()
+    if curve then
+      if curve.SetType and Enum and Enum.LuaCurveType then
+        curve:SetType(Enum.LuaCurveType.Linear)
+      end
+      curve:AddPoint(0.0, 0)
+      curve:AddPoint(1.0, 100)
+      return curve
+    end
+  end
+  return nil
+end
+
+local MANA_PERCENT_CURVE = CreateManaPercentCurve()
 
 local INNERVATE_NAME, INNERVATE_ICON = GetSpellInfoCompat(INNERVATE_SPELL_ID)
 INNERVATE_NAME = INNERVATE_NAME or "Innervate"
@@ -371,20 +396,32 @@ local function ApplyFrameSettings()
   end
 end
 
-local function RefreshMinimapButton()
-  if not libDBIcon then
+local function ApplyNativeMinimapPosition()
+  if not nativeMinimapButton or not Minimap then
     return
   end
 
   SyncMinimapSettings()
-  libDBIcon:Refresh(ADDON_NAME, db.minimap)
+  local angle = math.rad(db.minimap.minimapPos or 225)
+  nativeMinimapButton:ClearAllPoints()
+  nativeMinimapButton:SetPoint("CENTER", Minimap, "CENTER", math.cos(angle) * 80, math.sin(angle) * 80)
+  nativeMinimapButton:SetShown(not db.minimap.hide)
+end
 
-  local button = libDBIcon:GetMinimapButton(ADDON_NAME)
-  if button and not button.__RaidManaForeverHooked then
-    button:HookScript("OnDragStop", function()
-      db.minimapAngle = tonumber(db.minimap and db.minimap.minimapPos) or db.minimapAngle
-    end)
-    button.__RaidManaForeverHooked = true
+local function RefreshMinimapButton()
+  SyncMinimapSettings()
+  if libDBIcon then
+    libDBIcon:Refresh(ADDON_NAME, db.minimap)
+
+    local button = libDBIcon:GetMinimapButton(ADDON_NAME)
+    if button and not button.__RaidManaForeverHooked then
+      button:HookScript("OnDragStop", function()
+        db.minimapAngle = tonumber(db.minimap and db.minimap.minimapPos) or db.minimapAngle
+      end)
+      button.__RaidManaForeverHooked = true
+    end
+  elseif nativeMinimapButton then
+    ApplyNativeMinimapPosition()
   end
 end
 
@@ -464,6 +501,8 @@ local function GetOverrideRoleByName(name)
   return db.roleOverrides[key]
 end
 
+local GetAutomaticRole
+
 local function IsHealerUnit(unit, classFile, name)
   local overridden = GetOverrideRoleByName(name)
   if overridden == "HEALER" then
@@ -473,16 +512,8 @@ local function IsHealerUnit(unit, classFile, name)
     return false
   end
 
-  if UnitGroupRolesAssigned then
-    local role = UnitGroupRolesAssigned(unit)
-    if IsAccessibleValue(role) then
-      if role == "HEALER" then
-        return true
-      end
-      if role == "TANK" or role == "DAMAGER" then
-        return false
-      end
-    end
+  if GetAutomaticRole then
+    return GetAutomaticRole(unit, classFile) == "HEALER"
   end
   return IsHealerClass(classFile)
 end
@@ -509,6 +540,16 @@ local function GetFallbackRoleForClass(classFile)
     return "HEALER"
   end
   return "DAMAGER"
+end
+
+GetAutomaticRole = function(unit, classFile)
+  if UnitGroupRolesAssigned then
+    local assignedRole = UnitGroupRolesAssigned(unit)
+    if IsAccessibleValue(assignedRole) and IsValidRole(assignedRole) then
+      return assignedRole
+    end
+  end
+  return GetFallbackRoleForClass(classFile)
 end
 
 local function GetReadabilitySettings()
@@ -1018,7 +1059,98 @@ local function SendChatMessageSafe(msg, channel)
   return false
 end
 
-local function IsAlertSender()
+local IsAlertSender
+
+local function QueueHealerAlert(msg, cooldownKey, nameKey, stage)
+  for _, queued in ipairs(healerAlertQueue) do
+    if queued.cooldownKey == cooldownKey then
+      return
+    end
+  end
+  if #healerAlertQueue >= 20 then
+    table.remove(healerAlertQueue, 1)
+  end
+  healerAlertQueue[#healerAlertQueue + 1] = {
+    message = msg,
+    cooldownKey = cooldownKey,
+    nameKey = nameKey,
+    stage = stage,
+    queuedAt = GetTime and GetTime() or 0,
+  }
+end
+
+local function ProcessHealerAlertQueue(elapsed)
+  healerAlertElapsed = healerAlertElapsed + elapsed
+  if healerAlertElapsed < ALERT_MESSAGE_INTERVAL then
+    return
+  end
+  healerAlertElapsed = 0
+
+  if not db.healerAlerts or not IsInGroupNow() then
+    wipe(healerAlertQueue)
+    return
+  end
+  local queued = healerAlertQueue[1]
+  if not queued or IsChatMessagingLocked(false) then
+    return
+  end
+
+  local now = GetTime and GetTime() or 0
+  if queued.queuedAt > 0 and (now - queued.queuedAt) > ALERT_MESSAGE_MAX_AGE then
+    table.remove(healerAlertQueue, 1)
+    return
+  end
+
+  local targetUnit
+  local targetClass
+  AddGroupUnits()
+  for _, unit in ipairs(units) do
+    if UnitExistsSafe(unit) and NormalizeName(GetUnitDisplayName(unit)) == queued.nameKey then
+      local _, classFile = UnitClass(unit)
+      if IsAccessibleValue(classFile) then
+        targetUnit = unit
+        targetClass = classFile
+      end
+      break
+    end
+  end
+
+  if not targetUnit
+    or not GetUnitFlag(UnitIsConnected, targetUnit, false)
+    or GetUnitFlag(UnitIsDeadOrGhost, targetUnit, true)
+    or not IsHealerUnit(targetUnit, targetClass, GetUnitDisplayName(targetUnit))
+    or not IsAlertSender()
+  then
+    table.remove(healerAlertQueue, 1)
+    return
+  end
+
+  local manaType = Enum and Enum.PowerType and Enum.PowerType.Mana or 0
+  local maxMana = UnitPowerMax(targetUnit, manaType)
+  local currentMana = UnitPower(targetUnit, manaType)
+  if not IsAccessibleValue(maxMana)
+    or not IsAccessibleValue(currentMana)
+    or type(maxMana) ~= "number"
+    or type(currentMana) ~= "number"
+    or maxMana <= 0
+  then
+    table.remove(healerAlertQueue, 1)
+    return
+  end
+  local currentPct = (currentMana / maxMana) * 100
+  local threshold = queued.stage == 3 and 10 or 25
+  if currentPct >= threshold then
+    table.remove(healerAlertQueue, 1)
+    return
+  end
+  local currentChannel = GetAlertChatChannel()
+  if currentChannel and SendChatMessageSafe(queued.message, currentChannel) then
+    healerAlertLastSentByKey[queued.cooldownKey] = now
+    table.remove(healerAlertQueue, 1)
+  end
+end
+
+IsAlertSender = function()
   if db.alertSenderMode ~= "auto" then
     return IsPlayerGroupLeader()
   end
@@ -1111,8 +1243,9 @@ local function SendHealerManaAlert(name, nameKey, pct, stage)
     return
   end
 
-  if SendChatMessageSafe(msg, channel) then
-    healerAlertLastSentByKey[cooldownKey] = now
+  local alertNameKey = nameKey or NormalizeName(name)
+  if alertNameKey then
+    QueueHealerAlert(msg, cooldownKey, alertNameKey, stage)
   end
 end
 
@@ -1151,22 +1284,11 @@ local function UnitUsesMana(unit, classFile)
 end
 
 local function GetDisplayRole(unit, classFile, name)
-  local role = "NONE"
-  if UnitGroupRolesAssigned then
-    local assignedRole = UnitGroupRolesAssigned(unit)
-    if IsAccessibleValue(assignedRole) and type(assignedRole) == "string" then
-      role = assignedRole
-    end
-  end
-
   local overriddenRole = GetOverrideRoleByName(name)
   if overriddenRole then
-    role = overriddenRole
+    return overriddenRole
   end
-  if not IsValidRole(role) then
-    role = GetFallbackRoleForClass(classFile)
-  end
-  return role
+  return GetAutomaticRole(unit, classFile)
 end
 
 local function BuildEntries()
@@ -1221,7 +1343,7 @@ local function BuildEntries()
           if not maxReadable or not currentReadable then
             local powerPct
             if UnitPowerPercent then
-              powerPct = UnitPowerPercent(unit, manaType)
+              powerPct = UnitPowerPercent(unit, manaType, false, MANA_PERCENT_CURVE)
             end
             local pctReadable = IsAccessibleValue(powerPct)
             local hasSecretPct = not pctReadable or type(powerPct) == "number"
@@ -1514,7 +1636,11 @@ local function RefreshRoleOverrideUI()
         local key = NormalizeName(name)
         if key and not seen[key] then
           seen[key] = true
-          list[#list + 1] = { name = name, key = key }
+          list[#list + 1] = {
+            name = name,
+            key = key,
+            automaticRole = GetAutomaticRole(unit, classFile),
+          }
         end
       end
     end
@@ -1531,7 +1657,7 @@ local function RefreshRoleOverrideUI()
     local item = list[pageStart + i - 1]
     if item then
       local role = db.roleOverrides[item.key]
-      local roleText = role or "AUTO"
+      local roleText = role or ("AUTO:" .. item.automaticRole)
       row.name = item.name
       row.key = item.key
       row:SetText(string.format("%s [%s]", item.name, roleText))
@@ -1556,7 +1682,7 @@ end
 
 local function CreateRoleOverrideUI()
   roleFrame = CreateFrame("Frame", "RaidManaForeverRoleFrame", UIParent, BackdropTemplateMixin and "BackdropTemplate" or nil)
-  roleFrame:SetSize(270, 300)
+  roleFrame:SetSize(340, 300)
   roleFrame:SetPoint("CENTER", UIParent, "CENTER", 250, 0)
   roleFrame:SetFrameStrata("DIALOG")
   roleFrame:SetMovable(true)
@@ -1593,7 +1719,7 @@ local function CreateRoleOverrideUI()
 
   for i = 1, ROLE_ROWS_PER_PAGE do
     local b = CreateFrame("Button", nil, roleFrame, "UIPanelButtonTemplate")
-    b:SetSize(230, 20)
+    b:SetSize(300, 20)
     b:SetPoint("TOP", roleFrame, "TOP", 0, -44 - ((i - 1) * 21))
     b:SetScript("OnClick", function(self)
       if not self.key then return end
@@ -1736,6 +1862,7 @@ local function HandleSlash(msg)
       Msg("Healer alerts enabled.")
     elseif rest == "off" then
       db.healerAlerts = false
+      wipe(healerAlertQueue)
       Msg("Healer alerts disabled.")
     else
       Msg("Usage: /raidmana alerts on | off")
@@ -1993,6 +2120,9 @@ local function CreateOptionsUI()
 
   makeButton("alerts", -138, function()
     db.healerAlerts = not db.healerAlerts
+    if not db.healerAlerts then
+      wipe(healerAlertQueue)
+    end
     RefreshOptionsUI()
   end)
 
@@ -2062,6 +2192,7 @@ local function BackgroundUpdate(_, elapsed)
   elapsedSinceUpdate = elapsedSinceUpdate + elapsed
   commElapsed = commElapsed + elapsed
   ProcessAddonMessageQueue(elapsed)
+  ProcessHealerAlertQueue(elapsed)
   if elapsedSinceUpdate < UPDATE_INTERVAL then return end
   elapsedSinceUpdate = 0
 
@@ -2096,7 +2227,7 @@ end
 
 local function CreateMainFrame()
   mainFrame = CreateFrame("Frame", "RaidManaForeverFrame", UIParent, BackdropTemplateMixin and "BackdropTemplate" or nil)
-  mainFrame:SetWidth(260)
+  mainFrame:SetWidth(300)
   mainFrame:SetHeight(32)
   mainFrame:SetClampedToScreen(true)
   mainFrame:SetMovable(true)
@@ -2130,12 +2261,14 @@ local function CreateMainFrame()
   headerText = mainFrame:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
   headerText:SetPoint("TOPLEFT", mainFrame, "TOPLEFT", 6, -6)
   headerText:SetJustifyH("LEFT")
+  headerText:SetWidth(288)
+  headerText:SetWordWrap(false)
   headerText:SetText("Average Mana (All): 0.0%")
 
   for i = 1, MAX_LINES do
     local fs = mainFrame:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
     fs:SetJustifyH("LEFT")
-    fs:SetWidth(180)
+    fs:SetWidth(216)
     fs:SetWordWrap(false)
     fs:SetPoint("TOPLEFT", mainFrame, "TOPLEFT", 6, -6 - (i * 13))
     fs:Hide()
@@ -2143,7 +2276,8 @@ local function CreateMainFrame()
 
     local value = mainFrame:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
     value:SetJustifyH("RIGHT")
-    value:SetWidth(62)
+    value:SetWidth(64)
+    value:SetWordWrap(false)
     value:SetPoint("TOPRIGHT", mainFrame, "TOPRIGHT", -6, -6 - (i * 13))
     value:Hide()
     valuePool[i] = value
@@ -2151,49 +2285,141 @@ local function CreateMainFrame()
 
 end
 
+local function HandleLauncherClick(button)
+  if button == "RightButton" then
+    ToggleOptionsUI()
+    return
+  end
+
+  db.visible = not db.visible
+  ApplyFrameSettings()
+  RefreshOptionsUI()
+end
+
+local function AddLauncherTooltip(tooltip)
+  tooltip:AddLine("Raid Mana Forever")
+  tooltip:AddLine("Left Click: Show/Hide", 0.8, 0.8, 0.8)
+  tooltip:AddLine("Right Click: Options UI", 0.8, 0.8, 0.8)
+  tooltip:AddLine("Drag: Move button", 0.8, 0.8, 0.8)
+end
+
+local function CreateNativeMinimapButton()
+  if not Minimap then
+    return
+  end
+
+  nativeMinimapButton = CreateFrame("Button", "RaidManaForeverMinimapButton", Minimap)
+  nativeMinimapButton:SetSize(32, 32)
+  nativeMinimapButton:SetFrameStrata("MEDIUM")
+  nativeMinimapButton:SetFrameLevel((Minimap.GetFrameLevel and Minimap:GetFrameLevel() or 0) + 8)
+  nativeMinimapButton:SetMovable(true)
+  nativeMinimapButton:SetClampedToScreen(true)
+  nativeMinimapButton:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+  nativeMinimapButton:RegisterForDrag("LeftButton")
+  nativeMinimapButton:SetHighlightTexture("Interface\\Minimap\\UI-Minimap-ZoomButton-Highlight")
+
+  local background = nativeMinimapButton:CreateTexture(nil, "BACKGROUND")
+  background:SetTexture("Interface\\Minimap\\UI-Minimap-Background")
+  background:SetSize(24, 24)
+  background:SetPoint("CENTER")
+
+  local icon = nativeMinimapButton:CreateTexture(nil, "ARTWORK")
+  icon:SetTexture("Interface\\AddOns\\RaidManaForever\\RaidManaForever.png")
+  icon:SetSize(22, 22)
+  icon:SetPoint("CENTER")
+  icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+
+  local border = nativeMinimapButton:CreateTexture(nil, "OVERLAY")
+  border:SetTexture("Interface\\Minimap\\MiniMap-TrackingBorder")
+  border:SetSize(54, 54)
+  border:SetPoint("TOPLEFT")
+
+  nativeMinimapButton:SetScript("OnClick", function(_, button)
+    HandleLauncherClick(button)
+  end)
+  nativeMinimapButton:SetScript("OnEnter", function(self)
+    if GameTooltip then
+      GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+      AddLauncherTooltip(GameTooltip)
+      GameTooltip:Show()
+    end
+  end)
+  nativeMinimapButton:SetScript("OnLeave", function()
+    if GameTooltip then
+      GameTooltip:Hide()
+    end
+  end)
+  nativeMinimapButton:SetScript("OnDragStart", function(self)
+    self:SetScript("OnUpdate", function()
+      if not GetCursorPosition or not Minimap.GetCenter then
+        return
+      end
+      local scale = Minimap.GetEffectiveScale and Minimap:GetEffectiveScale() or 1
+      local cursorX, cursorY = GetCursorPosition()
+      local minimapX, minimapY = Minimap:GetCenter()
+      local relativeX = (cursorX / scale) - minimapX
+      local relativeY = (cursorY / scale) - minimapY
+      local angleFunction = math.atan2 or _G.atan2
+      if not angleFunction then
+        return
+      end
+      local angle = math.deg(angleFunction(relativeY, relativeX))
+      if angle < 0 then angle = angle + 360 end
+      db.minimap.minimapPos = angle
+      db.minimapAngle = angle
+      ApplyNativeMinimapPosition()
+    end)
+  end)
+  nativeMinimapButton:SetScript("OnDragStop", function(self)
+    self:SetScript("OnUpdate", nil)
+  end)
+
+  ApplyNativeMinimapPosition()
+end
+
 local function CreateMinimapButton()
   local libStub = _G.LibStub
-  if not libStub then
-    Msg("LibStub not found. Minimap button disabled.")
+  local ldb = libStub and libStub("LibDataBroker-1.1", true)
+  libDBIcon = libStub and libStub("LibDBIcon-1.0", true) or nil
+
+  if ldb and libDBIcon then
+    SyncMinimapSettings()
+    ldbObject = ldb:NewDataObject(ADDON_NAME, {
+      type = "data source",
+      text = ADDON_NAME,
+      icon = "Interface\\AddOns\\RaidManaForever\\RaidManaForever.png",
+      OnClick = function(_, button)
+        HandleLauncherClick(button)
+      end,
+      OnTooltipShow = AddLauncherTooltip,
+    })
+    libDBIcon:Register(ADDON_NAME, ldbObject, db.minimap)
+    RefreshMinimapButton()
     return
   end
 
-  local ldb = libStub("LibDataBroker-1.1", true)
-  libDBIcon = libStub("LibDBIcon-1.0", true)
+  libDBIcon = nil
+  CreateNativeMinimapButton()
+end
 
-  if not ldb or not libDBIcon then
-    Msg("LibDataBroker-1.1 / LibDBIcon-1.0 not found. Minimap button disabled.")
-    return
+_G.RaidManaForever_OnAddonCompartmentClick = function()
+  if db and optionsFrame then
+    ToggleOptionsUI()
   end
+end
 
-  SyncMinimapSettings()
+_G.RaidManaForever_OnAddonCompartmentEnter = function(_, button)
+  if GameTooltip and button then
+    GameTooltip:SetOwner(button, "ANCHOR_LEFT")
+    AddLauncherTooltip(GameTooltip)
+    GameTooltip:Show()
+  end
+end
 
-  ldbObject = ldb:NewDataObject(ADDON_NAME, {
-    type = "data source",
-    text = ADDON_NAME,
-    icon = "Interface\\AddOns\\RaidManaForever\\RaidManaForever.png",
-    OnClick = function(_, button)
-      if button == "LeftButton" then
-        db.visible = not db.visible
-        if db.visible then
-          mainFrame:Show()
-        else
-          mainFrame:Hide()
-        end
-      elseif button == "RightButton" then
-        ToggleOptionsUI()
-      end
-    end,
-    OnTooltipShow = function(tooltip)
-      tooltip:AddLine("Raid Mana Forever")
-      tooltip:AddLine("Left Click: Show/Hide", 0.8, 0.8, 0.8)
-      tooltip:AddLine("Right Click: Options UI", 0.8, 0.8, 0.8)
-      tooltip:AddLine("Drag: Move button", 0.8, 0.8, 0.8)
-    end,
-  })
-
-  libDBIcon:Register(ADDON_NAME, ldbObject, db.minimap)
-  RefreshMinimapButton()
+_G.RaidManaForever_OnAddonCompartmentLeave = function()
+  if GameTooltip then
+    GameTooltip:Hide()
+  end
 end
 
 local eventFrame = CreateFrame("Frame")

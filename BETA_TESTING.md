@@ -1,6 +1,6 @@
 # Forever beta test checklist
 
-Record the exact client build with `/dump GetBuildInfo()` before each pass. This port was prepared for `1.60.1.69977` / interface `16001`; beta API behavior can change between builds.
+Record the exact client build with `/dump GetBuildInfo()` before each pass. This port was verified against `1.60.1.70009` / interface `16001`; beta API behavior can change between builds.
 
 ## P0 smoke pass
 
@@ -11,6 +11,9 @@ Record the exact client build with `/dump GetBuildInfo()` before each pass. This
 - Include a mana user and a Warrior or Rogue; only mana users should appear.
 - Include two players with the same first name and different surnames; rows, overrides, alerts, and synchronization must remain distinct.
 - Enter ordinary combat and a dungeon encounter. Percentages should remain visible; the header should switch to `analysis restricted` whenever Blizzard makes group mana secret. No arithmetic/secret-value error is acceptable.
+- Confirm full restricted mana shows `100.0%` and half mana shows `50.0%`, never `1.0%` or `0.5%`.
+- Confirm the native minimap button appears without any library addons; left-click toggles the frame, right-click opens options, and dragging persists.
+- Confirm the AddOn Compartment entry opens the same options panel.
 
 ## Readable-data behavior
 
