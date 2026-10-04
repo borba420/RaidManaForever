@@ -2,7 +2,7 @@
 
 ![Raid Mana Forever logo](RaidManaForever.png)
 
-Raid Mana Forever is a lightweight party/raid mana overview for World of Warcraft: Forever. This beta port is based on RaidManaTBC v1.0.12 and targets the current Forever beta client (`1.60.1.70009`, interface `16001`).
+Raid Mana Forever is a lightweight party/raid mana overview for World of Warcraft: Forever. This beta port is based on RaidManaTBC v1.0.12 and targets the current Forever beta client (`1.60.1.70205`, interface `16001`).
 
 ## Forever compatibility
 
@@ -21,6 +21,10 @@ The addon uses `C_Spell`, `C_UnitAuras`, `C_ChatInfo`, full first-name/surname i
 4. Right-click the Raid Mana Forever minimap button, use the AddOn Compartment, or enter `/raidmana options`.
 
 The core frame and minimap button have no external dependency. When LibDataBroker and LibDBIcon are already available, the addon integrates with them; otherwise it creates its own draggable minimap button.
+
+Settings are grouped into Display, Healer Alerts, Roles, and Minimap. The alert-status readout explains why messages are waiting or blocked. Enable group announcements in Healer Alerts, choose Leader only or Auto single sender, and use Send test to check group chat. The test uses a sample message; it does not test secret mana thresholds. Existing saved settings are preserved, including alerts being switched off.
+
+Automatic healer announcements require readable mana and client permission to send chat. During Forever restrictions, percentages can remain visible while automatic LOW/CRITICAL messages are unavailable.
 
 ## Commands
 

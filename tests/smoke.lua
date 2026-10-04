@@ -1,11 +1,17 @@
 local secretMana = {}
 local secretFraction = {}
 local secretPercent = {}
-local secretAura = {}
 local restrictionsEnabled = false
 local restrictPlayer = false
 local aurasRestricted = false
+local auraIndexRestricted = false
+local auraApiFailure = false
+local auraApiCalls = 0
 local addonSendFailures = 0
+local chatLocked = false
+local chatSendRejected = false
+local outgoingChatRestricted = false
+local auraByUnit = {}
 local raidRosterCount = 0
 local now = 100
 local chatMessages = {}
@@ -58,6 +64,8 @@ local function newFontString()
   local fontString = { shown = false }
   function fontString:SetJustifyH(value) self.justify = value end
   function fontString:SetWidth(value) self.width = value end
+  function fontString:SetHeight(value) self.height = value end
+  function fontString:SetJustifyV(value) self.justifyV = value end
   function fontString:SetWordWrap(value) self.wordWrap = value end
   function fontString:SetPoint(...) self.point = { ... } end
   function fontString:ClearAllPoints() self.point = nil end
@@ -144,7 +152,11 @@ local function newFrame(name)
   return frame
 end
 
-function CreateFrame(_, name) return newFrame(name) end
+function CreateFrame(_, name, parent)
+  local frame = newFrame(name)
+  frame.parent = parent
+  return frame
+end
 UIParent = newFrame("UIParent")
 Minimap = newFrame("Minimap")
 BackdropTemplateMixin = {}
@@ -168,11 +180,11 @@ function wipe(tbl)
 end
 
 function canaccessvalue(value)
-  return value ~= secretMana and value ~= secretFraction and value ~= secretPercent and value ~= secretAura
+  return value ~= secretMana and value ~= secretFraction and value ~= secretPercent
 end
 
 function canaccesstable(value)
-  return value ~= secretMana and value ~= secretFraction and value ~= secretPercent and value ~= secretAura
+  return value ~= secretMana and value ~= secretFraction and value ~= secretPercent
 end
 
 function GetTime() return now end
@@ -225,15 +237,23 @@ C_Spell = {
 }
 
 C_UnitAuras = {
-  GetBuffDataByIndex = function()
-    if aurasRestricted then return secretAura end
-    return nil
+  GetBuffDataByIndex = function(unit, index)
+    auraApiCalls = auraApiCalls + 1
+    if aurasRestricted or auraIndexRestricted or auraApiFailure then
+      error("GetBuffDataByIndex(): Auras cannot be accessed when secret while tainted by 'RaidManaForever'")
+    end
+    return index == 1 and auraByUnit[unit] or nil
   end,
 }
 
+C_Secrets = {
+  ShouldAurasBeSecret = function() return aurasRestricted end,
+  ShouldUnitAuraIndexBeSecret = function() return auraIndexRestricted end,
+}
+
 C_ChatInfo = {
-  InChatMessagingLockdown = function() return false end,
-  AreOutgoingAddonChatMessagesRestricted = function() return false end,
+  InChatMessagingLockdown = function() return chatLocked end,
+  AreOutgoingAddonChatMessagesRestricted = function() return outgoingChatRestricted end,
   RegisterAddonMessagePrefix = function() return 0 end,
   SendAddonMessage = function(prefix, message, channel)
     if addonSendFailures > 0 then
@@ -244,6 +264,7 @@ C_ChatInfo = {
     return 0
   end,
   SendChatMessage = function(message, channel)
+    if chatSendRejected then error("Chat send rejected") end
     chatMessages[#chatMessages + 1] = { message = message, channel = channel, sentAt = now }
   end,
 }
@@ -272,6 +293,20 @@ assert(mainFrame.fontStrings[2].width == 216 and mainFrame.fontStrings[3].width 
 assert(mainFrame.fontStrings[2].wordWrap == false and mainFrame.fontStrings[3].wordWrap == false, "row columns can wrap and overlap")
 local minimapButton = assert(RaidManaForeverMinimapButton, "dependency-free minimap button was not created")
 local optionsFrame = assert(RaidManaForeverOptionsFrame, "options frame was not created")
+assert(optionsFrame.width == 640 and optionsFrame.height == 636, "settings window geometry is incorrect")
+for _, category in ipairs({ "Display", "Alerts", "Roles", "Minimap" }) do
+  local panel = assert(_G["RaidManaForeverSettings" .. category], "missing settings category: " .. category)
+  assert(panel.parent == optionsFrame and panel.width == 294, "settings categories are not consistently aligned")
+  local x, y = panel.point[4], -panel.point[5]
+  assert(x >= 16 and x + panel.width <= 624 and y >= 64 and y + panel.height <= 504, "settings category exceeds its content area")
+end
+for _, frame in ipairs(allFrames) do
+  if frame.name and frame.name:find("RaidManaForeverSetting_", 1, true) then
+    assert(frame.width == 124 and frame.height == 24, "settings controls use inconsistent sizes")
+    local y = -frame.point[5]
+    assert(y >= 44 and y + frame.height <= frame.parent.height - 12, "settings button overlaps its section boundary")
+  end
+end
 minimapButton.scripts.OnClick(minimapButton, "RightButton")
 assert(optionsFrame:IsShown(), "right-clicking the minimap button did not open options")
 minimapButton.scripts.OnClick(minimapButton, "RightButton")
@@ -368,6 +403,94 @@ assert(combined:find("0:19:22:41", 1, true), "TANK override did not render the t
 SlashCmdList.RAIDMANAFOREVER("clear")
 onUpdate(eventFrame, 0.3)
 
+local function tick(seconds)
+  now = now + seconds
+  onUpdate(eventFrame, seconds)
+end
+local function resetAlertScenario()
+  SlashCmdList.RAIDMANAFOREVER("alerts off")
+  units.party1.mana = 200
+  tick(60)
+  SlashCmdList.RAIDMANAFOREVER("alerts on")
+  chatMessages = {}
+end
+
+-- A leader change at an unchanged low mana value must not lose the alert.
+resetAlertScenario()
+units.player.leader = false
+units.party1.mana = 40
+tick(0.3)
+tick(1.5)
+assert(#chatMessages == 0, "non-leader sent a leader-only alert")
+units.player.leader = true
+tick(0.3)
+tick(1.5)
+assert(#chatMessages == 1, "alert was lost after sender eligibility changed at steady low mana")
+
+-- Alerts scan all healers even when a druid is hidden by the display's form filter.
+resetAlertScenario()
+local originalClass = units.party1.classFile
+units.party1.classFile = "DRUID"
+auraByUnit.party1 = { name = "Cat Form", spellId = 768 }
+units.party1.mana = 40
+tick(0.3)
+tick(1.5)
+assert(#chatMessages == 1, "display filtering suppressed the independent healer alert scan")
+auraByUnit.party1 = nil
+units.party1.classFile = originalClass
+
+resetAlertScenario()
+chatLocked = true
+units.party1.mana = 40
+tick(0.3)
+tick(12)
+assert(#chatMessages == 0, "chat lockdown was ignored")
+chatLocked = false
+tick(0.3)
+tick(1.5)
+tick(1.5)
+assert(#chatMessages == 1, "alert did not recover from chat lockdown without a new threshold crossing")
+
+resetAlertScenario()
+chatSendRejected = true
+units.party1.mana = 40
+tick(0.3)
+tick(1.5)
+assert(#chatMessages == 0, "rejected chat send incorrectly counted as success")
+chatSendRejected = false
+tick(1.5)
+assert(#chatMessages == 1, "rejected alert was not retried")
+
+resetAlertScenario()
+units.player.level = 40
+units.party1.mana = 5
+tick(0.3)
+aurasRestricted = true
+tick(1.5)
+assert(#chatMessages == 1 and not chatMessages[1].message:find("Innervate", 1, true), "queued alert retained an Innervate recommendation after aura restrictions activated")
+aurasRestricted = false
+units.player.level = 20
+
+-- Settings can explain disabled, restricted, and ready states without reading secrets.
+optionsFrame:Show()
+optionsFrame.scripts.OnShow()
+local statusText = optionsFrame.fontStrings[4]
+assert(statusText and statusText.text:find("Ready", 1, true), "ready alert status was not displayed")
+SlashCmdList.RAIDMANAFOREVER("alerts off")
+assert(statusText.text:find("OFF", 1, true), "disabled alerts were not explained")
+SlashCmdList.RAIDMANAFOREVER("alerts on")
+outgoingChatRestricted = true
+tick(0.3)
+assert(statusText.text:find("realm restricts", 1, true), "realm chat restrictions were not explained")
+outgoingChatRestricted = false
+local testButton = RaidManaForeverSetting_test
+local testCount = #chatMessages
+testButton.scripts.OnClick()
+assert(#chatMessages == testCount + 1, "settings test message was not submitted")
+assert(chatMessages[#chatMessages].message:find("Test message", 1, true), "settings test consumed healer data")
+optionsFrame:Hide()
+resetAlertScenario()
+
 raidRosterCount = 40
 for index = 1, 40 do
   units["raid" .. index] = {
@@ -419,6 +542,7 @@ assert(RaidManaForeverDB.roleOverrides["stale001-not-in-current-group"] == nil, 
 raidRosterCount = 0
 units.player.level = 40
 aurasRestricted = true
+auraApiCalls = 0
 now = now + 60
 units.party1.mana = 100
 onEvent(eventFrame, "UNIT_AURA", "player")
@@ -432,7 +556,22 @@ for _, fontString in ipairs(mainFrame.fontStrings) do
 end
 combined = table.concat(renderedText, "\n")
 assert(not combined:find("RDY", 1, true), "aura-restricted druid was marked Innervate-ready")
-assert(not chatMessages[#chatMessages].message:find("Innervate", 1, true), "aura-restricted druid was suggested for Innervate")
+tick(1.5)
+assert(#chatMessages > 0 and not chatMessages[#chatMessages].message:find("Innervate", 1, true), "aura-restricted druid was suggested for Innervate")
+assert(auraApiCalls == 0, "restricted aura API was called before checking C_Secrets")
+
+aurasRestricted = false
+auraIndexRestricted = true
+onEvent(eventFrame, "UNIT_AURA", "party1")
+tick(0.3)
+assert(auraApiCalls == 0, "unit-index secrecy was ignored when global aura secrecy was off")
+auraIndexRestricted = false
+auraApiFailure = true
+onEvent(eventFrame, "UNIT_AURA", "party1")
+tick(0.3)
+assert(auraApiCalls > 0, "aura call restriction race was not exercised")
+auraApiFailure = false
+aurasRestricted = true
 
 restrictionsEnabled = true
 restrictPlayer = true

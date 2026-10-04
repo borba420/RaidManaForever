@@ -1,5 +1,17 @@
 Raid Mana Forever Changelog
 
+v0.1.0-beta.3
+- Replaced the stacked settings buttons with Display, Healer Alerts, Roles, and Minimap sections, plus a live alert-status readout and group-chat test button.
+- Healer alerts now scan every eligible group member independently of the selected display view and keep retrying unsent crossings when sender/chat eligibility changes.
+- Fixed the initial 45-second suppression when the client has just started, and catches client chat-send failures without marking them delivered.
+- Settings explain disabled alerts, absent healers, leader/sender selection, secret mana, chat lockdown, and realm chat restrictions.
+- Queued alerts rebuild their percentage and optional Innervate recommendation at delivery so caster or restriction changes cannot leave stale suggestions.
+- Prevented `GetBuffDataByIndex` from being called when `C_Secrets` reports restricted aura access.
+- Added both global and unit/index-specific aura secrecy gates before every aura query.
+- Added a protected fallback for restriction-state races between the secrecy check and the aura call.
+- Aura-dependent Innervate and shapeshift behavior now fails closed without producing taint errors.
+- Added an exact regression for the build 1.60.1.70205 restricted-party-aura failure.
+
 v0.1.0-beta.2
 - Fixed Forever's restricted 0-1 mana fraction displaying as 1.0% at full mana by applying the native secret-safe ScaleTo100 curve.
 - Added a dependency-free native minimap button with left-click visibility, right-click options, and drag positioning.

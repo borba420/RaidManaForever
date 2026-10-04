@@ -1,6 +1,6 @@
 # Forever beta test checklist
 
-Record the exact client build with `/dump GetBuildInfo()` before each pass. This port was verified against `1.60.1.70009` / interface `16001`; beta API behavior can change between builds.
+Record the exact client build with `/dump GetBuildInfo()` before each pass. This port was verified against `1.60.1.70205` / interface `16001`; beta API behavior can change between builds.
 
 ## P0 smoke pass
 
@@ -14,6 +14,10 @@ Record the exact client build with `/dump GetBuildInfo()` before each pass. This
 - Confirm full restricted mana shows `100.0%` and half mana shows `50.0%`, never `1.0%` or `0.5%`.
 - Confirm the native minimap button appears without any library addons; left-click toggles the frame, right-click opens options, and dragging persists.
 - Confirm the AddOn Compartment entry opens the same options panel.
+- Open each of the four settings sections; confirm labels, controls, help text, and status do not overlap.
+- Enable Group announcements, check the Alert status readout, and click Send test in a party/raid. Test while alerts are off, while not the leader, while chat is locked, and while healer mana is secret; each should show its reason.
+- Hold a healer below 25% while changing the group leader or ending chat lockdown. An unsent alert must recover without requiring another mana dip, and readable healer alerts must work independently of display filtering.
+- Enter combat with party/raid members and confirm no `GetBuffDataByIndex` aura-taint errors are produced when addon restrictions activate.
 
 ## Readable-data behavior
 

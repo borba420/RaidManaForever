@@ -75,11 +75,12 @@ local DEFAULTS = {
 }
 
 local LATEST_CHANGELOG = {
-  "v0.1.0-beta.2",
-  "- Fixed restricted mana percentages displaying 1.0%% instead of 100.0%%.",
-  "- Added a dependency-free minimap button and AddOn Compartment options entry.",
-  "- Spaced healer alerts through an ordered message queue.",
-  "- Improved row spacing and clarified automatic/manual role assignments.",
+  "v0.1.0-beta.3",
+  "- Grouped settings with live alert status and a group-chat test button.",
+  "- Fixed missed healer alerts after sender/chat changes and display filtering.",
+  "- Prevented restricted party/raid aura queries from triggering Lua taint errors.",
+  "- Aura-dependent Innervate and shapeshift logic now fails closed during restrictions.",
+  "- Verified compatibility with Forever beta build 1.60.1.70205.",
 }
 
 local db
@@ -96,6 +97,12 @@ local units = {}
 
 local optionsFrame
 local optionsButtons = {}
+local optionsStatusText
+local optionsTestText
+local lastChatError
+local healerAlertSentStageByName = {}
+local healerAlertReadableCount = 0
+local healerAlertRestrictedCount = 0
 local roleFrame
 local roleRows = {}
 local rolePage = 1
@@ -180,6 +187,25 @@ local function BuildSpellSet(spellIds)
     set[spellId] = true
   end
   return set
+end
+
+local function IsUnitAuraAccessRestricted(unit, index, filter)
+  if not C_Secrets then
+    return false
+  end
+  if C_Secrets.ShouldAurasBeSecret then
+    local ok, isSecret = pcall(C_Secrets.ShouldAurasBeSecret)
+    if not ok or isSecret then
+      return true
+    end
+  end
+  if C_Secrets.ShouldUnitAuraIndexBeSecret then
+    local ok, isSecret = pcall(C_Secrets.ShouldUnitAuraIndexBeSecret, unit, index, filter)
+    if not ok or isSecret then
+      return true
+    end
+  end
+  return false
 end
 
 local function CreateManaPercentCurve()
@@ -267,8 +293,15 @@ local function ColorizePercent(pct)
 end
 
 local function GetHelpfulAura(unit, index)
+  if IsUnitAuraAccessRestricted(unit, index, "HELPFUL") then
+    return nil, nil, true
+  end
+
   if C_UnitAuras and C_UnitAuras.GetBuffDataByIndex then
-    local aura = C_UnitAuras.GetBuffDataByIndex(unit, index, "HELPFUL")
+    local ok, aura = pcall(C_UnitAuras.GetBuffDataByIndex, unit, index, "HELPFUL")
+    if not ok then
+      return nil, nil, true
+    end
     if not IsAccessibleTable(aura) then
       return nil, nil, true
     end
@@ -1046,20 +1079,24 @@ local function GetAlertChatChannel()
 end
 
 local function SendChatMessageSafe(msg, channel)
-  if not msg or not channel or IsChatMessagingLocked(false) then
+  if not msg or not channel or IsChatMessagingLocked(true) then
     return false
   end
-  if C_ChatInfo and C_ChatInfo.SendChatMessage then
-    C_ChatInfo.SendChatMessage(msg, channel)
-    return true
-  elseif SendChatMessage then
-    SendChatMessage(msg, channel)
+  local send = C_ChatInfo and C_ChatInfo.SendChatMessage or SendChatMessage
+  if send then
+    local ok = pcall(send, msg, channel)
+    if not ok then
+      lastChatError = "The client rejected the chat message."
+      return false
+    end
+    lastChatError = nil
     return true
   end
   return false
 end
 
 local IsAlertSender
+local BuildHealerAlertMessage
 
 local function QueueHealerAlert(msg, cooldownKey, nameKey, stage)
   for _, queued in ipairs(healerAlertQueue) do
@@ -1091,7 +1128,7 @@ local function ProcessHealerAlertQueue(elapsed)
     return
   end
   local queued = healerAlertQueue[1]
-  if not queued or IsChatMessagingLocked(false) then
+  if not queued or IsChatMessagingLocked(true) then
     return
   end
 
@@ -1144,8 +1181,10 @@ local function ProcessHealerAlertQueue(elapsed)
     return
   end
   local currentChannel = GetAlertChatChannel()
-  if currentChannel and SendChatMessageSafe(queued.message, currentChannel) then
+  local message = BuildHealerAlertMessage(GetUnitDisplayName(targetUnit), queued.nameKey, currentPct, queued.stage)
+  if currentChannel and message and SendChatMessageSafe(message, currentChannel) then
     healerAlertLastSentByKey[queued.cooldownKey] = now
+    healerAlertSentStageByName[queued.nameKey] = queued.stage
     table.remove(healerAlertQueue, 1)
   end
 end
@@ -1203,27 +1242,7 @@ local function GetHealerAlertStage(pct, previousStage)
   return 0
 end
 
-local function SendHealerManaAlert(name, nameKey, pct, stage)
-  if not db.healerAlerts then
-    return
-  end
-
-  local now = GetTime and GetTime() or 0
-  local cooldownKey = (nameKey or name) .. ":" .. tostring(stage)
-  local lastSent = healerAlertLastSentByKey[cooldownKey] or 0
-  if (now - lastSent) < ALERT_COOLDOWN then
-    return
-  end
-
-  if not IsAlertSender() then
-    return
-  end
-
-  local channel = GetAlertChatChannel()
-  if not channel then
-    return
-  end
-
+BuildHealerAlertMessage = function(name, nameKey, pct, stage)
   local msg
   if stage == 3 then
     local hasDruid = GroupHasUsableDruid(nameKey)
@@ -1240,8 +1259,29 @@ local function SendHealerManaAlert(name, nameKey, pct, stage)
   elseif stage == 2 then
     msg = string.format("%s mana LOW (%.1f%%).", name, pct)
   else
+    return nil
+  end
+  return msg
+end
+
+local function SendHealerManaAlert(name, nameKey, pct, stage)
+  if not db.healerAlerts then
     return
   end
+
+  local now = GetTime and GetTime() or 0
+  local cooldownKey = (nameKey or name) .. ":" .. tostring(stage)
+  local lastSent = healerAlertLastSentByKey[cooldownKey]
+  if lastSent and (now - lastSent) < ALERT_COOLDOWN then
+    return
+  end
+
+  if not IsAlertSender() or not GetAlertChatChannel() then
+    return
+  end
+
+  local msg = BuildHealerAlertMessage(name, nameKey, pct, stage)
+  if not msg then return end
 
   local alertNameKey = nameKey or NormalizeName(name)
   if alertNameKey then
@@ -1289,6 +1329,60 @@ local function GetDisplayRole(unit, classFile, name)
     return overriddenRole
   end
   return GetAutomaticRole(unit, classFile)
+end
+
+local function EvaluateHealerAlerts()
+  healerAlertReadableCount = 0
+  healerAlertRestrictedCount = 0
+  AddGroupUnits()
+  local seen = {}
+  local manaType = Enum and Enum.PowerType and Enum.PowerType.Mana or 0
+  for _, unit in ipairs(units) do
+    if UnitExistsSafe(unit) then
+      local name = GetUnitDisplayName(unit)
+      local key = NormalizeName(name)
+      local _, classFile = UnitClass(unit)
+      if key and IsAccessibleValue(classFile) then
+        seen[key] = true
+        local eligible = GetUnitFlag(UnitIsConnected, unit, false)
+          and not GetUnitFlag(UnitIsDeadOrGhost, unit, true)
+          and UnitUsesMana(unit, classFile)
+          and IsHealerUnit(unit, classFile, name)
+        if eligible then
+          local currentMana = UnitPower(unit, manaType)
+          local maxMana = UnitPowerMax(unit, manaType)
+          if not IsAccessibleValue(currentMana) or not IsAccessibleValue(maxMana) then
+            healerAlertRestrictedCount = healerAlertRestrictedCount + 1
+            healerAlertStageByName[key] = nil
+            healerAlertSentStageByName[key] = nil
+          elseif type(currentMana) == "number" and type(maxMana) == "number" and maxMana > 0 then
+            healerAlertReadableCount = healerAlertReadableCount + 1
+            local pct = (currentMana / maxMana) * 100
+            local previousStage = healerAlertStageByName[key] or 0
+            local stage = GetHealerAlertStage(pct, previousStage)
+            local sentStage = healerAlertSentStageByName[key] or 0
+            if stage < previousStage then
+              sentStage = math.min(sentStage, stage)
+              healerAlertSentStageByName[key] = sentStage
+            end
+            healerAlertStageByName[key] = stage
+            if db.healerAlerts and stage >= 2 and stage > sentStage and IsInGroupNow() then
+              SendHealerManaAlert(name, key, pct, stage)
+            end
+          end
+        else
+          healerAlertStageByName[key] = nil
+          healerAlertSentStageByName[key] = nil
+        end
+      end
+    end
+  end
+  for key in pairs(healerAlertStageByName) do
+    if not seen[key] then
+      healerAlertStageByName[key] = nil
+      healerAlertSentStageByName[key] = nil
+    end
+  end
 end
 
 local function BuildEntries()
@@ -1361,19 +1455,6 @@ local function BuildEntries()
             }
           elseif type(maxMana) == "number" and maxMana > 0 and type(currentMana) == "number" then
             local pct = (currentMana / maxMana) * 100
-
-            if connected == true and IsHealerUnit(unit, classFile, name) then
-              local oldStage = healerAlertStageByName[nameKey] or 0
-              if isDead then
-                healerAlertStageByName[nameKey] = 0
-              else
-                local stage = GetHealerAlertStage(pct, oldStage)
-                if stage > oldStage and (stage == 2 or stage == 3) then
-                  SendHealerManaAlert(name, nameKey, pct, stage)
-                end
-                healerAlertStageByName[nameKey] = stage
-              end
-            end
 
             local prev = previousPctByName[nameKey]
             if prev and (prev - pct) >= DROP_MARKER_THRESHOLD then
@@ -1559,43 +1640,81 @@ local function ResetPosition()
   Msg("Position reset.")
 end
 
+local function GetHealerAlertStatus()
+  if not db.healerAlerts then
+    return "Alerts are OFF. Enable them in the Alerts section."
+  end
+  if not IsInGroupNow() then
+    return "Waiting for a party or raid."
+  end
+  if IsChatMessagingLocked(false) then
+    return "Paused: Forever has locked group chat."
+  end
+  if C_ChatInfo and C_ChatInfo.AreOutgoingAddonChatMessagesRestricted
+    and C_ChatInfo.AreOutgoingAddonChatMessagesRestricted()
+  then
+    return "Paused: this realm restricts outgoing addon chat."
+  end
+  if not IsAlertSender() then
+    return db.alertSenderMode == "leader"
+      and "Waiting: only the group leader may announce in Leader mode."
+      or "Another addon user is the selected announcer."
+  end
+  if healerAlertRestrictedCount > 0 then
+    return string.format("Paused for %d healer(s): Forever makes their mana secret.", healerAlertRestrictedCount)
+  end
+  if healerAlertReadableCount == 0 then
+    return "No living, connected healers detected. Check Roles."
+  end
+  if lastChatError then
+    return lastChatError
+  end
+  return string.format("Ready: watching %d healer(s). %d message(s) queued.", healerAlertReadableCount, #healerAlertQueue)
+end
+
 local function RefreshOptionsUI()
   if not optionsFrame then
     return
   end
 
   if optionsButtons.view then
-    optionsButtons.view:SetText("View: " .. (db.view == "healers" and "Healers" or "All"))
+    optionsButtons.view:SetText(db.view == "healers" and "Healers" or "All mana users")
   end
   if optionsButtons.mode then
-    optionsButtons.mode:SetText("Mode: " .. (db.mode == "mean" and "Mean" or "Weighted"))
+    optionsButtons.mode:SetText(db.mode == "mean" and "Mean" or "Weighted")
   end
   if optionsButtons.sort then
-    optionsButtons.sort:SetText("Sort: " .. (db.sort == "high" and "High" or "Low"))
+    optionsButtons.sort:SetText(db.sort == "high" and "Highest first" or "Lowest first")
   end
   if optionsButtons.offline then
-    optionsButtons.offline:SetText("Offline: " .. (db.showOffline and "On" or "Off"))
+    optionsButtons.offline:SetText(db.showOffline and "On" or "Off")
   end
   if optionsButtons.alerts then
-    optionsButtons.alerts:SetText("Healer Alerts: " .. (db.healerAlerts and "On" or "Off"))
+    optionsButtons.alerts:SetText(db.healerAlerts and "On" or "Off")
   end
   if optionsButtons.innervateMarkers then
-    optionsButtons.innervateMarkers:SetText("Innervate Markers: " .. (db.showInnervateMarkers and "On" or "Off"))
+    optionsButtons.innervateMarkers:SetText(db.showInnervateMarkers and "On" or "Off")
   end
   if optionsButtons.sender then
-    optionsButtons.sender:SetText("Alert Sender: " .. (db.alertSenderMode == "auto" and "Auto" or "Leader"))
+    optionsButtons.sender:SetText(db.alertSenderMode == "auto" and "Auto single sender" or "Leader only")
   end
   if optionsButtons.autogroup then
-    optionsButtons.autogroup:SetText("Auto Group: " .. (db.autoGroupVisibility and "On" or "Off"))
+    optionsButtons.autogroup:SetText(db.autoGroupVisibility and "On" or "Off")
   end
   if optionsButtons.readability then
-    optionsButtons.readability:SetText("Readability: " .. (db.readability == "readable" and "Readable" or "Normal"))
+    optionsButtons.readability:SetText(db.readability == "readable" and "Roomy" or "Compact")
   end
   if optionsButtons.lock then
-    optionsButtons.lock:SetText(db.locked and "Unlock Frame" or "Lock Frame")
+    optionsButtons.lock:SetText(db.locked and "Locked" or "Unlocked")
   end
   if optionsButtons.visible then
-    optionsButtons.visible:SetText(db.visible and "Hide Main Frame" or "Show Main Frame")
+    optionsButtons.visible:SetText(db.visible and "Shown" or "Hidden")
+  end
+  if optionsButtons.minimap then
+    optionsButtons.minimap:SetText(db.minimap.hide and "Hidden" or "Visible")
+  end
+  if optionsStatusText then
+    optionsStatusText:SetText(GetHealerAlertStatus())
   end
 end
 
@@ -2051,8 +2170,8 @@ local function HandleSlash(msg)
 end
 
 local function CreateOptionsUI()
-  optionsFrame = CreateFrame("Frame", "RaidManaForeverOptionsFrame", UIParent, BackdropTemplateMixin and "BackdropTemplate" or nil)
-  optionsFrame:SetSize(260, 378)
+  optionsFrame = CreateFrame("Frame", "RaidManaForeverOptionsFrame", UIParent, "BackdropTemplate")
+  optionsFrame:SetSize(640, 636)
   optionsFrame:SetPoint("CENTER", UIParent, "CENTER", 0, 0)
   optionsFrame:SetFrameStrata("DIALOG")
   optionsFrame:SetMovable(true)
@@ -2060,127 +2179,134 @@ local function CreateOptionsUI()
   optionsFrame:RegisterForDrag("LeftButton")
   optionsFrame:SetClampedToScreen(true)
   optionsFrame:Hide()
-
   optionsFrame:SetBackdrop({
     bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
     edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
-    tile = true,
-    tileSize = 8,
-    edgeSize = 8,
+    tile = true, tileSize = 8, edgeSize = 8,
     insets = { left = 2, right = 2, top = 2, bottom = 2 },
   })
-  optionsFrame:SetBackdropColor(0, 0, 0, 0.9)
-  optionsFrame:SetBackdropBorderColor(0.4, 0.4, 0.4, 1)
+  optionsFrame:SetBackdropColor(0.035, 0.055, 0.085, 0.98)
+  optionsFrame:SetBackdropBorderColor(0.2, 0.55, 0.8, 1)
+  optionsFrame:SetScript("OnDragStart", function(self) self:StartMoving() end)
+  optionsFrame:SetScript("OnDragStop", function(self) self:StopMovingOrSizing() end)
 
-  optionsFrame:SetScript("OnDragStart", function(self)
-    self:StartMoving()
-  end)
-  optionsFrame:SetScript("OnDragStop", function(self)
-    self:StopMovingOrSizing()
-  end)
-
-  local title = optionsFrame:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-  title:SetPoint("TOP", optionsFrame, "TOP", 0, -10)
-  title:SetText("Raid Mana Forever Options")
-
-  local closeButton = CreateFrame("Button", nil, optionsFrame, "UIPanelCloseButton")
-  closeButton:SetPoint("TOPRIGHT", optionsFrame, "TOPRIGHT", -2, -2)
-
-  local function makeButton(key, yOffset, onClick)
-    local b = CreateFrame("Button", nil, optionsFrame, "UIPanelButtonTemplate")
-    b:SetSize(220, 22)
-    b:SetPoint("TOP", optionsFrame, "TOP", 0, yOffset)
-    b:SetScript("OnClick", onClick)
-    optionsButtons[key] = b
+  local function textRegion(parent, text, x, y, width, height, font)
+    local label = parent:CreateFontString(nil, "ARTWORK", font or "GameFontHighlightSmall")
+    label:SetPoint("TOPLEFT", parent, "TOPLEFT", x, -y)
+    label:SetWidth(width)
+    label:SetHeight(height)
+    label:SetJustifyH("LEFT")
+    label:SetJustifyV("TOP")
+    label:SetWordWrap(true)
+    label:SetText(text)
+    return label
   end
 
-  makeButton("view", -34, function()
-    db.view = (db.view == "all") and "healers" or "all"
-    MarkDirty()
-    RefreshOptionsUI()
+  textRegion(optionsFrame, "Raid Mana Forever", 18, 14, 560, 24, "GameFontNormalLarge")
+  textRegion(optionsFrame, "Settings", 18, 38, 560, 16)
+  local close = CreateFrame("Button", nil, optionsFrame, "UIPanelCloseButton")
+  close:SetPoint("TOPRIGHT", optionsFrame, "TOPRIGHT", -4, -4)
+
+  local function section(key, title, x, y, height)
+    local panel = CreateFrame("Frame", "RaidManaForeverSettings" .. key, optionsFrame, "BackdropTemplate")
+    panel:SetSize(294, height)
+    panel:SetPoint("TOPLEFT", optionsFrame, "TOPLEFT", x, -y)
+    panel:SetBackdrop({
+      bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
+      edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+      edgeSize = 8, insets = { left = 2, right = 2, top = 2, bottom = 2 },
+    })
+    panel:SetBackdropColor(0.07, 0.10, 0.14, 1)
+    panel:SetBackdropBorderColor(0.18, 0.26, 0.34, 1)
+    textRegion(panel, title, 14, 12, 266, 20, "GameFontNormal")
+    return panel
+  end
+
+  local function control(panel, key, label, y, action)
+    textRegion(panel, label, 14, y + 5, 132, 18)
+    local button = CreateFrame("Button", "RaidManaForeverSetting_" .. key, panel, "UIPanelButtonTemplate")
+    button:SetSize(124, 24)
+    button:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -14, -y)
+    button:SetScript("OnClick", function()
+      action()
+      MarkDirty()
+      RefreshOptionsUI()
+    end)
+    optionsButtons[key] = button
+    return button
+  end
+
+  local display = section("Display", "Display", 16, 64, 280)
+  control(display, "view", "Players shown", 44, function()
+    db.view = db.view == "all" and "healers" or "all"
+  end)
+  control(display, "mode", "Average calculation", 76, function()
+    db.mode = db.mode == "weighted" and "mean" or "weighted"
+  end)
+  control(display, "sort", "Mana order", 108, function()
+    db.sort = db.sort == "low" and "high" or "low"
+  end)
+  control(display, "offline", "Show offline players", 140, function() db.showOffline = not db.showOffline end)
+  control(display, "readability", "Row spacing", 172, function()
+    db.readability = db.readability == "normal" and "readable" or "normal"
+  end)
+  control(display, "lock", "Frame movement", 204, function()
+    db.locked = not db.locked
+    ApplyFrameSettings()
+  end)
+  control(display, "visible", "Mana window", 236, function()
+    db.visible = not db.visible
+    ApplyFrameSettings()
   end)
 
-  makeButton("mode", -60, function()
-    db.mode = (db.mode == "weighted") and "mean" or "weighted"
-    MarkDirty()
-    RefreshOptionsUI()
-  end)
-
-  makeButton("sort", -86, function()
-    db.sort = (db.sort == "low") and "high" or "low"
-    MarkDirty()
-    RefreshOptionsUI()
-  end)
-
-  makeButton("offline", -112, function()
-    db.showOffline = not db.showOffline
-    MarkDirty()
-    RefreshOptionsUI()
-  end)
-
-  makeButton("alerts", -138, function()
+  local alerts = section("Alerts", "Healer alerts", 330, 64, 280)
+  control(alerts, "alerts", "Group announcements", 44, function()
     db.healerAlerts = not db.healerAlerts
-    if not db.healerAlerts then
-      wipe(healerAlertQueue)
-    end
-    RefreshOptionsUI()
+    if not db.healerAlerts then wipe(healerAlertQueue) end
   end)
-
-  makeButton("innervateMarkers", -164, function()
+  control(alerts, "sender", "Who announces", 76, function()
+    db.alertSenderMode = db.alertSenderMode == "leader" and "auto" or "leader"
+  end)
+  control(alerts, "innervateMarkers", "Innervate markers", 108, function()
     db.showInnervateMarkers = not db.showInnervateMarkers
-    MarkDirty()
-    RefreshOptionsUI()
   end)
+  control(alerts, "test", "Check group chat", 140, function()
+    local channel = GetAlertChatChannel()
+    local result
+    if not channel then
+      result = "Join a party or raid to send a test."
+    elseif IsChatMessagingLocked(true) then
+      result = "Test blocked: the client restricts outgoing chat."
+    elseif SendChatMessageSafe("[Raid Mana Forever] Test message - group chat is available.", channel) then
+      result = "Test submitted to " .. channel .. "."
+    else
+      result = lastChatError or "No chat API is available."
+    end
+    optionsTestText:SetText(result)
+  end):SetText("Send test")
+  textRegion(alerts, "LOW below 25%; CRITICAL below 10%.\nMessages are spaced 1.5 seconds apart.\nForever can block automatic alerts when mana is secret or chat is locked.", 14, 178, 266, 86)
 
-  makeButton("sender", -190, function()
-    db.alertSenderMode = (db.alertSenderMode == "leader") and "auto" or "leader"
-    RefreshOptionsUI()
+  local roles = section("Roles", "Roles", 16, 356, 148)
+  control(roles, "roles", "Healer / tank / DPS", 44, function()
+    if roleFrame:IsShown() then roleFrame:Hide() else roleFrame:Show() end
+  end):SetText("Assign roles")
+  textRegion(roles, "Manual assignments take priority, then group roles, then class fallback.\nShared assignments are edited by the leader.", 14, 80, 266, 58)
+
+  local minimap = section("Minimap", "Minimap & visibility", 330, 356, 148)
+  control(minimap, "minimap", "Minimap button", 44, function()
+    db.minimap.hide = not db.minimap.hide
+    RefreshMinimapButton()
   end)
-
-  makeButton("autogroup", -216, function()
+  control(minimap, "autogroup", "Hide when solo", 76, function()
     db.autoGroupVisibility = not db.autoGroupVisibility
     ApplyAutoGroupVisibility()
     ApplyFrameSettings()
-    RefreshOptionsUI()
   end)
+  control(minimap, "reset", "Window / icon position", 108, ResetPosition):SetText("Reset position")
 
-  makeButton("readability", -242, function()
-    db.readability = (db.readability == "readable") and "normal" or "readable"
-    MarkDirty()
-    RefreshOptionsUI()
-  end)
-
-  makeButton("roles", -268, function()
-    if not roleFrame then
-      return
-    end
-    if roleFrame:IsShown() then
-      roleFrame:Hide()
-    else
-      RefreshRoleOverrideUI()
-      roleFrame:Show()
-    end
-  end)
-  optionsButtons.roles:SetText("Role Overrides")
-
-  makeButton("lock", -294, function()
-    db.locked = not db.locked
-    ApplyFrameSettings()
-    RefreshOptionsUI()
-  end)
-
-  makeButton("visible", -320, function()
-    db.visible = not db.visible
-    ApplyFrameSettings()
-    RefreshOptionsUI()
-  end)
-
-  makeButton("reset", -346, function()
-    ResetPosition()
-    RefreshOptionsUI()
-  end)
-  optionsButtons.reset:SetText("Reset Position")
-
+  textRegion(optionsFrame, "Alert status", 18, 520, 604, 18, "GameFontNormal")
+  optionsStatusText = textRegion(optionsFrame, "", 18, 544, 604, 34)
+  optionsTestText = textRegion(optionsFrame, "Right-click the minimap icon or use the AddOn Compartment to open settings.", 18, 586, 604, 34)
   optionsFrame:SetScript("OnShow", RefreshOptionsUI)
 end
 
@@ -2195,6 +2321,10 @@ local function BackgroundUpdate(_, elapsed)
   ProcessHealerAlertQueue(elapsed)
   if elapsedSinceUpdate < UPDATE_INTERVAL then return end
   elapsedSinceUpdate = 0
+  EvaluateHealerAlerts()
+  if optionsFrame and optionsFrame:IsShown() then
+    RefreshOptionsUI()
+  end
 
   if commElapsed >= COMM_INTERVAL then
     commElapsed = 0
