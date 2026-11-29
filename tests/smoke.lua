@@ -415,9 +415,9 @@ for _, frame in ipairs(allFrames) do
 end
 assert(priestRoleButton and priestRoleButton.text:find("AUTO:HEALER", 1, true), "automatic healer role was not shown")
 priestRoleButton.scripts.OnClick(priestRoleButton)
-assert(priestRoleButton.text:find("[HEALER]", 1, true), "role cycle did not set HEALER")
+assert(priestRoleButton.text:find("[MANUAL:HEALER]", 1, true), "role cycle did not set HEALER")
 priestRoleButton.scripts.OnClick(priestRoleButton)
-assert(priestRoleButton.text:find("[TANK]", 1, true), "role cycle did not set TANK")
+assert(priestRoleButton.text:find("[MANUAL:TANK]", 1, true), "role cycle did not set TANK")
 SlashCmdList.RAIDMANAFOREVER("set Ada-Ash dps")
 SlashCmdList.RAIDMANAFOREVER("view healers")
 onUpdate(eventFrame, 0.3)
@@ -751,7 +751,7 @@ local function roleButtonFor(name)
   end
 end
 local remoteRole = assert(roleButtonFor("Ada-Ash"))
-assert(remoteRole.text:find("[TANK]", 1, true), "remote role assignment did not refresh the open role window")
+assert(remoteRole.text:find("[MANUAL:TANK]", 1, true), "remote role assignment did not refresh the open role window")
 assert(remoteRole.enabled == false, "followers should see disabled role-edit controls")
 onEvent(eventFrame, "CHAT_MSG_ADDON", "RMFOREVER1", "OVR_CLR", "PARTY", "Ada-Ash")
 tick(0.3)
@@ -934,10 +934,145 @@ units.player.leader, units.party1.leader = false, true
 SlashCmdList.RAIDMANAFOREVER("sender auto")
 onEvent(eventFrame, "CHAT_MSG_ADDON", "RMFOREVER1", "PING", "PARTY", "Ada-Ash")
 tick(0.3)
+assert(compactStatus():find("Discovering", 1, true), "auto sender did not wait for peer discovery")
+tick(3.1)
 assert(compactStatus():find("Another announcer active", 1, true), "auto sender ownership is not shown on the main display")
 units.player.leader, units.party1.leader = true, false
 SlashCmdList.RAIDMANAFOREVER("sender leader")
 SlashCmdList.RAIDMANAFOREVER("alerts off")
+
+-- Automatic healer detection follows roles, never healing-capable classes.
+-- Explicit leader overrides remain the way to assign a missing group role.
+units.player.role, units.player.mana = "DAMAGER", 80
+units.party1.connected, units.party1.dead = true, false
+RaidManaForeverDB.roleOverrides["ada-ash"] = nil
+for _, hybridClass in ipairs({ "PRIEST", "DRUID", "PALADIN", "SHAMAN" }) do
+  units.party1.classFile = hybridClass
+  for _, assignedRole in ipairs({ "NONE", "DAMAGER", "TANK" }) do
+    units.party1.role = assignedRole
+    resetAlertScenario()
+    units.party1.mana = 10
+    onEvent(eventFrame, "PLAYER_ROLES_ASSIGNED")
+    tick(0.3); tick(1.5)
+    assert(#chatMessages == 0, hybridClass .. " " .. assignedRole .. " was incorrectly announced as a healer")
+    SlashCmdList.RAIDMANAFOREVER("view healers"); tick(0.3)
+    assert(not displayValue("Ada-Ash"), "non-healer remained in the healer view")
+  end
+  units.party1.role = "HEALER"
+  onEvent(eventFrame, "PLAYER_ROLES_ASSIGNED")
+  tick(0.3); tick(1.5)
+  assert(#chatMessages == 1 and chatMessages[1].message:find("Ada-Ash", 1, true),
+    "a real " .. hybridClass .. " healer was missed after a role assignment")
+  assert(displayValue("Ada-Ash"), "assigned healer missing from healer view")
+end
+units.party1.classFile, units.party1.role = "PRIEST", "NONE"
+resetAlertScenario()
+units.party1.mana = 10
+roleFrame:Show()
+assert(roleButtonFor("Ada-Ash").text:find("AUTO:UNASSIGNED", 1, true), "missing role was not explained in the role window")
+assert(roleButtonFor("Ada-Ash").roleDescription:find("No readable assigned role", 1, true), "unassigned role source is unclear")
+roleFrame:Hide()
+SlashCmdList.RAIDMANAFOREVER("message")
+assert(not chatDrafts[#chatDrafts]:find("Ada-Ash", 1, true) and not chatDrafts[#chatDrafts]:find("%%"),
+  "manual healer check included an unassigned hybrid as a healer")
+SlashCmdList.RAIDMANAFOREVER("set Ada-Ash healer")
+tick(0.3); tick(1.5)
+assert(#chatMessages == 1, "explicit healer assignment did not cover a missing group role")
+roleFrame:Show()
+assert(roleButtonFor("Ada-Ash").roleDescription:find("Manual assignment: HEALER", 1, true), "manual role source is unclear")
+roleFrame:Hide()
+SlashCmdList.RAIDMANAFOREVER("set Ada-Ash dps")
+resetAlertScenario()
+units.party1.role, units.party1.mana = "HEALER", 10
+onEvent(eventFrame, "PLAYER_ROLES_ASSIGNED")
+tick(0.3); tick(1.5)
+assert(#chatMessages == 0, "explicit DPS assignment was ignored")
+SlashCmdList.RAIDMANAFOREVER("remove Ada-Ash")
+units.party1.role = secretMana
+resetAlertScenario()
+units.party1.mana = 10
+onEvent(eventFrame, "PLAYER_ROLES_ASSIGNED")
+tick(0.3); tick(1.5)
+assert(#chatMessages == 0, "unreadable role fell back to healer class")
+local assignedRoleAPI = UnitGroupRolesAssigned
+UnitGroupRolesAssigned = function() error("role API temporarily unavailable") end
+onEvent(eventFrame, "PLAYER_ROLES_ASSIGNED")
+tick(0.3); tick(1.5)
+assert(#chatMessages == 0, "role API failure did not fail closed")
+UnitGroupRolesAssigned = nil
+onEvent(eventFrame, "PLAYER_ROLES_ASSIGNED")
+tick(0.3); tick(1.5)
+assert(#chatMessages == 0, "missing role API guessed a healer from class")
+UnitGroupRolesAssigned = assignedRoleAPI
+units.party1.role = "HEALER"
+resetAlertScenario()
+units.party1.mana = 40
+tick(0.3)
+units.party1.role = "DAMAGER"
+onEvent(eventFrame, "PLAYER_ROLES_ASSIGNED")
+tick(1.5)
+assert(#chatMessages == 0, "a queued warning survived losing the healer role")
+
+-- Auto announces as one connected addon user; that user need not be a healer.
+-- A freshly disconnected peer must not hold the election for the stale-ping TTL.
+SlashCmdList.RAIDMANAFOREVER("alerts off")
+units.player.role, units.party1.role = "DAMAGER", "DAMAGER"
+tick(61)
+units.player.role, units.player.mana, units.player.leader = "HEALER", 5, false
+units.party1.leader, units.party1.connected = true, true
+SlashCmdList.RAIDMANAFOREVER("sender auto")
+onEvent(eventFrame, "GROUP_ROSTER_UPDATE")
+onEvent(eventFrame, "CHAT_MSG_ADDON", "RMFOREVER1", "PING", "PARTY", "Ada-Ash")
+SlashCmdList.RAIDMANAFOREVER("alerts on")
+chatMessages = {}
+tick(0.3); tick(3.1); tick(1.5)
+assert(#chatMessages == 0, "auto sender duplicated the known leader announcer")
+units.party1.connected = false
+onEvent(eventFrame, "UNIT_CONNECTION", "party1", false)
+tick(0.3); tick(3.1); tick(1.5)
+assert(#chatMessages == 1 and chatMessages[1].message:find("Ada-Oak", 1, true),
+  "auto sender failed to take over after the leader disconnected")
+SlashCmdList.RAIDMANAFOREVER("alerts off")
+units.player.role, units.player.mana, units.player.leader = "DAMAGER", 80, true
+units.party1.role, units.party1.leader, units.party1.connected = "HEALER", false, true
+units.party1.mana = 200
+onEvent(eventFrame, "GROUP_ROSTER_UPDATE")
+tick(61)
+SlashCmdList.RAIDMANAFOREVER("alerts on")
+chatMessages = {}
+units.party1.mana = 40
+onEvent(eventFrame, "UNIT_POWER_UPDATE", "party1", "MANA")
+tick(0.3); tick(3.1); tick(1.5)
+assert(#chatMessages == 1 and chatMessages[1].message:find("Ada-Ash", 1, true),
+  "the Auto announcer incorrectly had to be a healer itself")
+SlashCmdList.RAIDMANAFOREVER("alerts off")
+units.party1.mana = 200
+tick(61)
+chatLocked = true
+SlashCmdList.RAIDMANAFOREVER("alerts on")
+units.party1.mana = 40
+chatMessages = {}
+tick(0.3); tick(4)
+assert(#chatMessages == 0, "restricted Auto sender announced")
+chatLocked = false
+tick(0.3); tick(1.5)
+assert(#chatMessages == 0, "Auto sender skipped peer discovery after chat restrictions ended")
+tick(2); tick(1.5)
+assert(#chatMessages == 1, "Auto sender did not recover after restrictions ended")
+SlashCmdList.RAIDMANAFOREVER("alerts off")
+SlashCmdList.RAIDMANAFOREVER("sender leader")
+SlashCmdList.RAIDMANAFOREVER("view all")
+onEvent(eventFrame, "GROUP_ROSTER_UPDATE")
+for _ = 1, 12 do tick(1.2) end
+local function snapshotsSent()
+  local count = 0
+  for _, message in ipairs(addonMessages) do if message.message:sub(1, 9) == "OVR_SYNC:" then count = count + 1 end end
+  return count
+end
+local snapshotsBeforeOutsider = snapshotsSent()
+onEvent(eventFrame, "CHAT_MSG_ADDON", "RMFOREVER1", "PING", "WHISPER", "Outsider-Name")
+for _ = 1, 3 do tick(1.2) end
+assert(snapshotsSent() == snapshotsBeforeOutsider, "a non-member triggered role synchronization")
 
 -- Native minimap buttons honor square maps, and cede dragging/positioning when
 -- a collector reparents the button into its own container.

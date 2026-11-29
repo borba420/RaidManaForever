@@ -32,13 +32,6 @@ local DRUID_MANA_HIDDEN_FORM_SPELL_IDS = {
   9634, -- Dire Bear Form
 }
 
-local HEALER_CLASSES = {
-  PRIEST = true,
-  DRUID = true,
-  PALADIN = true,
-  SHAMAN = true,
-}
-
 local MANA_CLASSES = {
   DRUID = true,
   HUNTER = true,
@@ -76,12 +69,12 @@ local DEFAULTS = {
 }
 
 local LATEST_CHANGELOG = {
-  "v0.1.0-beta.4",
-  "- Fresh displays after reopening, death, disconnection, and cooldown expiry.",
-  "- Coalesced healer alerts, corrected recovery thresholds, and instance chat routing.",
-  "- Manual group-message drafts, main-window status, width, and scale controls.",
-  "- Explicit offline and unknown-cooldown states; living-player mana averages.",
-  "- Live role updates, full-name tooltips, Escape support, and persistent manual hiding.",
+  "v0.1.0-beta.5",
+  "- Healers require an assigned HEALER role or an explicit manual override.",
+  "- Missing or unreadable roles remain unassigned; healing-capable classes are never guessed.",
+  "- Role labels and tooltips distinguish manual assignments from group roles.",
+  "- Auto announcers wait for peer discovery and skip disconnected addon users.",
+  "- Addon messages from outside the current group are ignored.",
 }
 
 local db
@@ -132,6 +125,8 @@ local healerAlertElapsed = 0
 local commElapsed = 0
 local cooldownRefreshElapsed = 0
 local roleEditNote
+local alertElectionSignature
+local alertElectionReadyAt = 0
 
 local function IsAccessibleValue(value)
   if not canaccessvalue then
@@ -472,10 +467,6 @@ local function RefreshMinimapButton()
   end
 end
 
-local function IsHealerClass(classFile)
-  return HEALER_CLASSES[classFile] == true
-end
-
 local function IsManaClass(classFile)
   return MANA_CLASSES[classFile] == true
 end
@@ -545,7 +536,9 @@ local function GetOverrideRoleByName(name)
   if not key then
     return nil
   end
-  return db.roleOverrides[key]
+  local role = db.roleOverrides[key]
+  if role == "HEALER" or role == "TANK" or role == "DAMAGER" then return role end
+  return nil
 end
 
 local GetAutomaticRole
@@ -560,9 +553,9 @@ local function IsHealerUnit(unit, classFile, name)
   end
 
   if GetAutomaticRole then
-    return GetAutomaticRole(unit, classFile) == "HEALER"
+    return GetAutomaticRole(unit) == "HEALER"
   end
-  return IsHealerClass(classFile)
+  return false
 end
 
 local function GetRoleIcon(role)
@@ -582,21 +575,15 @@ local function IsValidRole(role)
   return role == "TANK" or role == "HEALER" or role == "DAMAGER"
 end
 
-local function GetFallbackRoleForClass(classFile)
-  if HEALER_CLASSES[classFile] then
-    return "HEALER"
-  end
-  return "DAMAGER"
-end
-
-GetAutomaticRole = function(unit, classFile)
+GetAutomaticRole = function(unit)
   if UnitGroupRolesAssigned then
-    local assignedRole = UnitGroupRolesAssigned(unit)
-    if IsAccessibleValue(assignedRole) and IsValidRole(assignedRole) then
+    local ok, assignedRole = pcall(UnitGroupRolesAssigned, unit)
+    if ok and IsAccessibleValue(assignedRole) and IsValidRole(assignedRole) then
       return assignedRole
     end
   end
-  return GetFallbackRoleForClass(classFile)
+  -- A healing-capable class does not establish the player's current role.
+  return "NONE"
 end
 
 local function GetReadabilitySettings()
@@ -1301,6 +1288,10 @@ IsAlertSender = function()
   if db.alertSenderMode ~= "auto" then
     return IsPlayerGroupLeader()
   end
+  if IsChatMessagingLocked(true) then
+    alertElectionSignature = nil
+    return false
+  end
 
   local playerKey = GetPlayerKey()
   if not playerKey then
@@ -1309,11 +1300,29 @@ IsAlertSender = function()
 
   local now = GetTime and GetTime() or 0
   local groupSet = BuildGroupMemberKeySet()
+  -- Offline members cannot announce, even while their last ping is fresh.
+  for _, unit in ipairs(units) do
+    if UnitExistsSafe(unit) and not GetUnitFlag(UnitIsConnected, unit, false) then
+      local key = NormalizeName(GetUnitDisplayName(unit))
+      if key then groupSet[key] = nil end
+    end
+  end
   PruneAddonPeers(groupSet, now)
   addonPeersByName[playerKey] = now
 
   local leaderKey = GetGroupLeaderKey()
-  if leaderKey and addonPeersByName[leaderKey] then
+  local roster = {}
+  for nameKey in pairs(groupSet) do roster[#roster + 1] = nameKey end
+  table.sort(roster)
+  local signature = table.concat(roster, ";") .. ":" .. (leaderKey or "")
+  if signature ~= alertElectionSignature then
+    alertElectionSignature = signature
+    alertElectionReadyAt = now + 3
+    SendAddonPing()
+  end
+  -- Let initial group pings arrive before every client elects itself.
+  if now < alertElectionReadyAt then return false end
+  if leaderKey and groupSet[leaderKey] and addonPeersByName[leaderKey] then
     return playerKey == leaderKey
   end
 
@@ -1436,7 +1445,7 @@ local function GetDisplayRole(unit, classFile, name)
   if overriddenRole then
     return overriddenRole
   end
-  return GetAutomaticRole(unit, classFile)
+  return GetAutomaticRole(unit)
 end
 
 local function EvaluateHealerAlerts()
@@ -1792,6 +1801,9 @@ local function GetHealerAlertStatus()
     return "Paused: this realm restricts outgoing addon chat."
   end
   if not IsAlertSender() then
+    if db.alertSenderMode == "auto" and (GetTime and GetTime() or 0) < alertElectionReadyAt then
+      return "Discovering the group announcer (3 seconds)."
+    end
     return db.alertSenderMode == "leader"
       and "Waiting: only the group leader may announce in Leader mode."
       or "Another addon user is the selected announcer."
@@ -1815,7 +1827,9 @@ local function RefreshMainAlertStatus()
   elseif not IsInGroupNow() then status = "Waiting for group"
   elseif IsChatMessagingLocked(true) then status, r, g, b = "Chat restricted (manual available)", 1, 0.7, 0.3
   elseif healerAlertRestrictedCount > 0 then status, r, g, b = "Mana restricted", 0.35, 0.75, 1
-  elseif not IsAlertSender() then status = db.alertSenderMode == "auto" and "Another announcer active" or "Leader announces"
+  elseif not IsAlertSender() then
+    status = db.alertSenderMode == "auto" and ((GetTime and GetTime() or 0) < alertElectionReadyAt
+      and "Discovering announcer..." or "Another announcer active") or "Leader announces"
   elseif healerAlertReadableCount == 0 then status = "No healers detected"
   elseif lastChatError then status, r, g, b = "Chat error - see settings", 1, 0.5, 0.4 end
   mainStatusText:SetText(status); mainStatusText:SetTextColor(r, g, b)
@@ -1952,7 +1966,7 @@ local function RefreshRoleOverrideUI()
           list[#list + 1] = {
             name = name,
             key = key,
-            automaticRole = GetAutomaticRole(unit, classFile),
+            automaticRole = GetAutomaticRole(unit),
           }
         end
       end
@@ -1969,10 +1983,13 @@ local function RefreshRoleOverrideUI()
     local row = roleRows[i]
     local item = list[pageStart + i - 1]
     if item then
-      local role = db.roleOverrides[item.key]
-      local roleText = role or ("AUTO:" .. item.automaticRole)
+      local role = GetOverrideRoleByName(item.name)
+      local roleText = role and ("MANUAL:" .. role) or (item.automaticRole == "NONE" and "AUTO:UNASSIGNED" or ("AUTO:" .. item.automaticRole))
       row.name = item.name
       row.key = item.key
+      row.roleDescription = role and ("Manual assignment: " .. role)
+        or item.automaticRole == "NONE" and "No readable assigned role. Ask the leader to assign one."
+        or ("Assigned group role: " .. item.automaticRole)
       row:SetText(string.format("%s [%s]", item.name, roleText))
       row:SetEnabled(CanManageOverrides())
       row:Show()
@@ -2041,7 +2058,9 @@ local function CreateRoleOverrideUI()
     b:SetPoint("TOP", roleFrame, "TOP", 0, -44 - ((i - 1) * 21))
     b:SetScript("OnEnter", function(self)
       if GameTooltip and self.name then
-        GameTooltip:SetOwner(self, "ANCHOR_RIGHT"); GameTooltip:AddLine(self.name, 1, 1, 1); GameTooltip:Show()
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT"); GameTooltip:AddLine(self.name, 1, 1, 1)
+        if self.roleDescription then GameTooltip:AddLine(self.roleDescription, 0.8, 0.8, 0.8, true) end
+        GameTooltip:Show()
       end
     end)
     b:SetScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
@@ -2521,7 +2540,7 @@ local function CreateOptionsUI()
   control(roles, "roles", "Healer / tank / DPS", 44, function()
     if roleFrame:IsShown() then roleFrame:Hide() else roleFrame:Show() end
   end):SetText("Assign roles")
-  textRegion(roles, "Manual assignments take priority, then group roles, then class fallback.\nShared assignments are edited by the leader.", 14, 80, 266, 58)
+  textRegion(roles, "Manual assignments take priority, then assigned group roles. No role means unassigned, never a class guess. The leader can assign missing roles.", 14, 80, 266, 58)
 
   local minimap = section("Minimap", "Minimap & visibility", 330, 420, 148)
   control(minimap, "minimap", "Minimap button", 44, function()
@@ -2852,6 +2871,10 @@ eventFrame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
     if prefix ~= COMM_PREFIX then
       return
     end
+    if not IsAccessibleValue(msg) or not IsAccessibleValue(senderName)
+      or type(msg) ~= "string" or type(senderName) ~= "string" then return end
+    local memberKey = NormalizeName(senderName)
+    if not memberKey or not BuildGroupMemberKeySet()[memberKey] then return end
 
     if msg == "PING" and senderName then
       local senderKey = NormalizeName(senderName)

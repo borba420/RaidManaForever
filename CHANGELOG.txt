@@ -1,5 +1,16 @@
 Raid Mana Forever Changelog
 
+v0.1.0-beta.5
+- Automatic healer detection uses assigned group roles; healing-capable classes with NONE, unavailable, or restricted roles are no longer assumed to be healers.
+- Explicit manual HEALER/TANK/DAMAGER overrides remain authoritative and are labelled MANUAL in the Roles window, with source details in tooltips.
+- Queued alerts recheck healer eligibility; a role change away from healer cancels delivery.
+- Auto single sender waits three seconds for peer discovery after connected-roster or leader changes, then chooses a connected addon user independently of their combat role.
+- Offline addon clients no longer retain announcer selection while their last ping is fresh.
+- Auto sender discovery restarts after chat restrictions end, preventing immediate self-election before queued peer pings arrive.
+- Pings and role messages from players outside the current group are ignored.
+- Expanded tests cover hybrid classes, assigned/DPS/tank/unknown roles, explicit overrides, API failures, role changes, Auto ownership and disconnect failover.
+- Live multi-client and current Forever role API verification remains necessary.
+
 v0.1.0-beta.4
 - Refreshes mana values when the window reopens and when players die, resurrect, disconnect, or reconnect.
 - Manual visibility is preserved through roster changes; Hide when solo no longer overwrites that preference.

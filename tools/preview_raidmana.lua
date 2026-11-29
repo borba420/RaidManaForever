@@ -142,6 +142,8 @@ local mode=arg and arg[1] or "main"
 if mode=="options" then
  SlashCmdList.RAIDMANAFOREVER("options"); RaidManaForeverFrame:Hide()
 elseif mode=="roles" then
+ units.party2.role="NONE"
+ RaidManaForeverDB.roleOverrides["elara-moonfall"]="HEALER"
  RaidManaForeverRoleFrame:Show(); RaidManaForeverFrame:Hide()
 end
 local anchors = { TOPLEFT = { 0, 0 }, TOP = { 0.5, 0 }, TOPRIGHT = { 1, 0 }, LEFT = { 0, 0.5 }, CENTER = { 0.5, 0.5 }, RIGHT = { 1, 0.5 }, BOTTOMLEFT = { 0, 1 }, BOTTOM = { 0.5, 1 }, BOTTOMRIGHT = { 1, 1 } }

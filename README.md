@@ -4,7 +4,7 @@ The separate [Blacklisted: Forever](https://github.com/borba420/BlacklistForever
 
 ![Raid Mana Forever logo](RaidManaForever.png)
 
-Raid Mana Forever is a lightweight party/raid mana overview for World of Warcraft: Forever. This beta port is based on RaidManaTBC v1.0.12 and targets interface `16001`. The last documented client check was beta build `1.60.1.70205`; the changes in `0.1.0-beta.4` still need an in-game pass on the current client.
+Raid Mana Forever is a lightweight party/raid mana overview for World of Warcraft: Forever. This beta port is based on RaidManaTBC v1.0.12 and targets interface `16001`. The last documented client check was beta build `1.60.1.70205`; the changes in `0.1.0-beta.5` still need an in-game pass on the current client.
 
 ## Forever compatibility
 
@@ -31,6 +31,16 @@ Automatic healer announcements require readable mana and client permission to se
 Use `/raidmana message` to prepare a group message manually. It opens ordinary chat with `/p`, `/raid`, or `/i` chosen for your current group; review the text and press Enter to send it yourself. When mana is secret, the draft uses a generic mana-check request and never invents percentages. Preparing the draft does not send a message and does not require you to be the automatic announcer.
 
 LOW alerts begin below 25% and reset after recovery to 30%; CRITICAL alerts begin below 10% and reset after recovery to 15%. Pending warnings for one healer coalesce so a rapid drop replaces LOW with CRITICAL. Messages remain spaced and are rechecked before delivery.
+
+## Healer roles and Auto announcer
+
+These are separate decisions:
+
+- **Healer detection** uses a valid assigned `HEALER` group role, unless the leader has explicitly overridden it. Priests, druids, paladins, and shamans are never assumed to be healers just because of their class. Missing, restricted, or unavailable group roles remain `AUTO:UNASSIGNED` and cannot trigger healer alerts. Use **Assign roles** when a manually formed group has no roles supplied by the client.
+- **Manual role assignments** take priority over the game's role and are labelled `MANUAL:HEALER`, `MANUAL:TANK`, or `MANUAL:DAMAGER`. Hover a role row to see its source. Clear an old override to return to the assigned group role, especially if someone changes jobs between groups.
+- **Auto single sender** chooses one connected addon user to announce about the detected healers. The announcer does not need to be a healer. A known addon-running leader is preferred, otherwise the full-name order determines the sender. It waits three seconds for peer discovery after connected-roster/leader changes and when chat restrictions end. Disconnected peers are excluded immediately, and outsiders cannot trigger role synchronization.
+
+Healer eligibility is checked again immediately before an automatic message is sent. A role change to tank, DPS, or unassigned cancels a queued healer warning. All participating addon clients should use the same version; live multi-client timing and client restrictions still require testing.
 
 Manual show/hide is remembered independently of Hide when solo. Reopening the window refreshes it immediately. Adjust the mana-window scale and width in settings or with the commands below. Hover a row for the full character name. Escape closes settings and role assignments. Followers can inspect shared roles; only the leader can edit them, and an open role list refreshes when assignments arrive remotely.
 

@@ -35,6 +35,12 @@ Record the exact client build with `/dump GetBuildInfo()` before each pass. The 
 
 ## Roles and synchronization
 
+- Test priests, druids, paladins, and shamans assigned HEALER, TANK, DAMAGER, and NONE. Only HEALER or an explicit manual healer assignment may appear in the healer view and trigger healer warnings.
+- Test unreadable/missing roles: show unassigned, never infer healer from class. Confirm the Roles window explains the source and that clearing a manual override restores the game's role.
+- Change a queued healer to DPS/tank/unassigned before delivery; verify no stale warning is sent.
+- In Auto single sender mode, verify a DPS addon user can announce for a healer. Check the three-second discovery state, leader preference, disconnected-announcer takeover, and discovery again after chat restrictions end.
+- With two or more addon clients, test simultaneous login, leader changes, reconnects, and stale peers for duplicate or missed warnings. Mocked tests cannot verify actual network timing.
+
 - Set/remove/clear roles from the UI and slash commands as leader.
 - Confirm a non-leader cannot change shared overrides.
 - Join with a second addon client and verify one alert sender is elected.
