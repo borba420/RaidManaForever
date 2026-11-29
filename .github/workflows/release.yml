@@ -21,11 +21,26 @@ jobs:
         with:
           node-version: 22
 
-      - name: Parse Lua source
-        run: npx --yes luaparse RaidManaForever.lua > /dev/null
+      - name: Verify release tag matches addon version
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^## Version: *//p' RaidManaForever.toc | tr -d '\r')
+          test "${GITHUB_REF_NAME}" = "v${version}"
+
+      - name: Parse addon and test Lua
+        run: |
+          npx --yes luaparse RaidManaForever.lua > /dev/null
+          npx --yes luaparse tests/smoke.lua > /dev/null
 
       - name: Run mocked Forever smoke tests
-        run: npx --yes --package fengari-node-cli fengari tests/smoke.lua
+        shell: bash
+        run: |
+          set -euo pipefail
+          test_output=$(npx --yes --package fengari-node-cli fengari tests/smoke.lua 2>&1)
+          printf '%s\n' "$test_output"
+          grep -qx 'RaidManaForever smoke tests passed' <<< "$test_output"
 
       - name: Package beta and publish GitHub release
         uses: BigWigsMods/packager@v2

@@ -2,7 +2,7 @@
 ## Title: Raid Mana Forever
 ## Notes: Lightweight raid/party mana overview for World of Warcraft: Forever
 ## Author: VirusLike1
-## Version: 0.1.0-beta.3
+## Version: 0.1.0-beta.4
 ## AllowLoadGameType: camelot
 ## IconTexture: Interface\AddOns\RaidManaForever\RaidManaForever.png
 ## AddonCompartmentFunc: RaidManaForever_OnAddonCompartmentClick

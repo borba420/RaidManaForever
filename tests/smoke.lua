@@ -13,10 +13,13 @@ local chatSendRejected = false
 local outgoingChatRestricted = false
 local auraByUnit = {}
 local raidRosterCount = 0
+local instanceGroup = false
 local now = 100
+local wallNow = 1700000000
 local chatMessages = {}
 local addonMessages = {}
 local allFrames = {}
+local chatDrafts = {}
 
 local units = {
   player = {
@@ -106,6 +109,8 @@ local function newFrame(name)
   function frame:SetHeight(height) self.height = height end
   function frame:SetPoint(...) self.point = { ... } end
   function frame:GetPoint() return table.unpack(self.point) end
+  function frame:GetParent() return self.parent end
+  function frame:SetParent(parent) self.parent = parent end
   function frame:ClearAllPoints() self.point = {} end
   function frame:SetScale(value) self.scale = value end
   function frame:SetFrameStrata(value) self.strata = value end
@@ -120,11 +125,25 @@ local function newFrame(name)
   function frame:SetBackdropColor(...) self.backdropColor = { ... } end
   function frame:SetBackdropBorderColor(...) self.backdropBorderColor = { ... } end
   function frame:SetScript(scriptName, callback) self.scripts[scriptName] = callback end
-  function frame:HookScript(scriptName, callback) self.scripts[scriptName] = callback end
+  function frame:HookScript(scriptName, callback)
+    local previous = self.scripts[scriptName]
+    self.scripts[scriptName] = function(...)
+      if previous then previous(...) end
+      callback(...)
+    end
+  end
   function frame:RegisterEvent(eventName) self.events[eventName] = true return true end
-  function frame:Show() self.shown = true end
-  function frame:Hide() self.shown = false end
-  function frame:SetShown(value) self.shown = value end
+  function frame:Show()
+    local wasShown = self.shown
+    self.shown = true
+    if not wasShown and self.scripts.OnShow then self.scripts.OnShow(self) end
+  end
+  function frame:Hide()
+    local wasShown = self.shown
+    self.shown = false
+    if wasShown and self.scripts.OnHide then self.scripts.OnHide(self) end
+  end
+  function frame:SetShown(value) if value then self:Show() else self:Hide() end end
   function frame:IsShown() return self.shown end
   function frame:StartMoving() self.moving = true end
   function frame:StopMovingOrSizing() self.moving = false end
@@ -133,6 +152,22 @@ local function newFrame(name)
   function frame:SetHighlightTexture(value) self.highlightTexture = value end
   function frame:GetCenter() return 100, 100 end
   function frame:GetEffectiveScale() return 1 end
+  function frame:SetAutoFocus(value) self.autoFocus = value end
+  function frame:SetMultiLine(value) self.multiline = value end
+  function frame:SetFontObject(value) self.fontObject = value end
+  function frame:SetMaxLetters(value) self.maxLetters = value end
+  function frame:SetTextInsets(...) self.insets = { ... } end
+  function frame:GetText() return self.text or "" end
+  function frame:SetFocus() self.focused = true end
+  function frame:ClearFocus() self.focused = false end
+  function frame:HighlightText() self.highlighted = true end
+  function frame:SetCursorPosition(value) self.cursor = value end
+  function frame:SetScrollChild(value) self.scrollChild = value end
+  function frame:SetVerticalScroll(value) self.scrollOffset = value end
+  function frame:GetVerticalScroll() return self.scrollOffset or 0 end
+  function frame:GetHeight() return self.height end
+  function frame:GetWidth() return self.width end
+  function frame:IsEnabled() return self.enabled ~= false end
   function frame:CreateFontString()
     local fontString = newFontString()
     self.fontStrings[#self.fontStrings + 1] = fontString
@@ -162,6 +197,9 @@ Minimap = newFrame("Minimap")
 BackdropTemplateMixin = {}
 DEFAULT_CHAT_FRAME = { AddMessage = noop }
 SlashCmdList = {}
+UISpecialFrames = {}
+ChatFrameUtil = { OpenChat = function(text) chatDrafts[#chatDrafts + 1] = text end }
+LE_PARTY_CATEGORY_INSTANCE = 2
 RAID_CLASS_COLORS = {
   DRUID = { r = 1, g = 0.49, b = 0.04 },
   PRIEST = { r = 1, g = 1, b = 1 },
@@ -188,6 +226,12 @@ function canaccesstable(value)
 end
 
 function GetTime() return now end
+function GetServerTime() return wallNow end
+function IsInGroup(category)
+  if category == LE_PARTY_CATEGORY_INSTANCE then return instanceGroup end
+  return raidRosterCount > 0 or units.party1 ~= nil or units.party2 ~= nil
+end
+function IsInRaid() return raidRosterCount > 0 end
 function UnitExists(unit)
   local raidIndex = unit:match("^raid(%d+)$")
   if raidIndex then
@@ -293,12 +337,12 @@ assert(mainFrame.fontStrings[2].width == 216 and mainFrame.fontStrings[3].width 
 assert(mainFrame.fontStrings[2].wordWrap == false and mainFrame.fontStrings[3].wordWrap == false, "row columns can wrap and overlap")
 local minimapButton = assert(RaidManaForeverMinimapButton, "dependency-free minimap button was not created")
 local optionsFrame = assert(RaidManaForeverOptionsFrame, "options frame was not created")
-assert(optionsFrame.width == 640 and optionsFrame.height == 636, "settings window geometry is incorrect")
+assert(optionsFrame.width == 640 and optionsFrame.height == 700, "settings window geometry is incorrect")
 for _, category in ipairs({ "Display", "Alerts", "Roles", "Minimap" }) do
   local panel = assert(_G["RaidManaForeverSettings" .. category], "missing settings category: " .. category)
   assert(panel.parent == optionsFrame and panel.width == 294, "settings categories are not consistently aligned")
   local x, y = panel.point[4], -panel.point[5]
-  assert(x >= 16 and x + panel.width <= 624 and y >= 64 and y + panel.height <= 504, "settings category exceeds its content area")
+  assert(x >= 16 and x + panel.width <= 624 and y >= 64 and y + panel.height <= 568, "settings category exceeds its content area")
 end
 for _, frame in ipairs(allFrames) do
   if frame.name and frame.name:find("RaidManaForeverSetting_", 1, true) then
@@ -345,7 +389,7 @@ onUpdate(eventFrame, 0.2)
 assert(#chatMessages == 1, "healer alerts were sent without spacing")
 now = now + 1.3
 onUpdate(eventFrame, 1.3)
-assert(#chatMessages == 2, "second queued healer alert was not sent in order")
+assert(#chatMessages == 1 and chatMessages[1].message:find("CRITICAL", 1, true), "escalation did not replace the obsolete LOW alert")
 assert(not chatMessages[#chatMessages].message:find("Innervate", 1, true), "low-level druid was suggested for Innervate")
 
 local sentAlertCount = #chatMessages
@@ -405,6 +449,7 @@ onUpdate(eventFrame, 0.3)
 
 local function tick(seconds)
   now = now + seconds
+  wallNow = wallNow + seconds
   onUpdate(eventFrame, seconds)
 end
 local function resetAlertScenario()
@@ -510,13 +555,13 @@ for index = 1, 100 do
 end
 addonMessages = {}
 addonSendFailures = 1
-mainFrame:Hide()
+SlashCmdList.RAIDMANAFOREVER("hide")
 onEvent(eventFrame, "GROUP_ROSTER_UPDATE")
 for _ = 1, 30 do
   now = now + 1.2
   onUpdate(eventFrame, 1.2)
 end
-mainFrame:Show()
+SlashCmdList.RAIDMANAFOREVER("show")
 local syncChunks = 0
 local syncMessages = {}
 for _, sent in ipairs(addonMessages) do
@@ -610,5 +655,349 @@ end
 assert(nextButton and nextButton.scripts.OnClick, "role override next button was not created")
 nextButton.scripts.OnClick()
 assert(pageText.text == "Page 2 / 2", "role override next page did not render")
+
+-- Regression cases from the reliability/QoL review. These use public events and
+-- controls so hidden-to-shown updates exercise the same path as the game.
+raidRosterCount = 0
+restrictionsEnabled, restrictPlayer = false, false
+aurasRestricted, auraIndexRestricted, auraApiFailure = false, false, false
+chatLocked, chatSendRejected, outgoingChatRestricted = false, false, false
+units.player.classFile, units.player.level, units.player.role = "DRUID", 20, "DAMAGER"
+units.player.mana, units.player.maxMana, units.player.dead, units.player.connected = 80, 100, false, true
+units.player.leader = true
+units.party1.classFile, units.party1.role, units.party1.leader = "PRIEST", "HEALER", false
+units.party1.mana, units.party1.maxMana, units.party1.dead, units.party1.connected = 160, 200, false, true
+wipe(RaidManaForeverDB.roleOverrides)
+RaidManaForeverDB.view, RaidManaForeverDB.showOffline = "all", false
+RaidManaForeverDB.autoGroupVisibility = true
+SlashCmdList.RAIDMANAFOREVER("alerts off")
+SlashCmdList.RAIDMANAFOREVER("show")
+onEvent(eventFrame, "GROUP_ROSTER_UPDATE")
+tick(4)
+local function displayValue(name)
+  for i = 2, 80, 2 do
+    local label = mainFrame.fontStrings[i]
+    if label.shown and label.text and label.text:find(name, 1, true) then
+      return mainFrame.fontStrings[i + 1].text
+    end
+  end
+  return nil
+end
+local function displayedNames()
+  local names = {}
+  for i = 2, 80, 2 do
+    local label = mainFrame.fontStrings[i]
+    if label.shown and label.text then names[#names + 1] = label.text end
+  end
+  return table.concat(names, "\n")
+end
+assert(displayValue("Ada-Ash"):find("80.0%", 1, true))
+SlashCmdList.RAIDMANAFOREVER("hide")
+units.party1.mana = 40
+onEvent(eventFrame, "UNIT_POWER_UPDATE", "party1", "MANA")
+tick(0.3)
+SlashCmdList.RAIDMANAFOREVER("show")
+tick(0.3)
+assert(displayValue("Ada-Ash"):find("20.0%", 1, true), "reopening the window retained a stale mana percentage")
+SlashCmdList.RAIDMANAFOREVER("hide")
+onEvent(eventFrame, "GROUP_ROSTER_UPDATE")
+assert(not mainFrame:IsShown(), "roster changes must preserve an explicit manual hide")
+SlashCmdList.RAIDMANAFOREVER("show")
+tick(0.3)
+
+assert(eventFrame.events.UNIT_CONNECTION, "connection changes are not registered")
+assert(eventFrame.events.UNIT_HEALTH or eventFrame.events.UNIT_FLAGS, "death/flag changes are not registered")
+units.party1.dead = true
+onEvent(eventFrame, "UNIT_HEALTH", "party1")
+onEvent(eventFrame, "UNIT_FLAGS", "party1")
+tick(0.3)
+assert(displayValue("Ada-Ash"):find("DEAD", 1, true), "death did not immediately invalidate the display")
+assert(mainFrame.fontStrings[1].text:find("80.0%", 1, true), "dead players must not depress the readiness average")
+units.party1.dead, units.party1.connected = false, false
+onEvent(eventFrame, "UNIT_CONNECTION", "party1", false)
+tick(0.3)
+assert(not displayValue("Ada-Ash"), "disconnected player stayed visible with show-offline disabled")
+SlashCmdList.RAIDMANAFOREVER("offline on")
+tick(0.3)
+assert(displayValue("Ada-Ash"):find("OFFLINE", 1, true), "offline row was presented as ordinary empty mana")
+assert(mainFrame.fontStrings[1].text:find("80.0%", 1, true), "offline players must not depress the readiness average")
+units.party1.connected = true
+onEvent(eventFrame, "UNIT_CONNECTION", "party1", true)
+tick(0.3)
+assert(displayValue("Ada-Ash"):find("20.0%", 1, true), "reconnection did not restore current mana")
+units.party1.role = "DAMAGER"
+SlashCmdList.RAIDMANAFOREVER("view healers")
+tick(0.3)
+assert(mainFrame.fontStrings[1].text == "No healers detected", "empty healer view showed a false zero-percent average")
+units.player.classFile, units.player.maxMana = "WARRIOR", 0
+units.party1.classFile, units.party1.maxMana = "WARRIOR", 0
+SlashCmdList.RAIDMANAFOREVER("view all")
+tick(0.3)
+assert(mainFrame.fontStrings[1].text == "No mana users", "empty roster showed a false zero-percent average")
+units.player.classFile, units.player.maxMana = "DRUID", 100
+units.party1.classFile, units.party1.maxMana, units.party1.role = "PRIEST", 200, "HEALER"
+onEvent(eventFrame, "GROUP_ROSTER_UPDATE")
+tick(0.3)
+
+-- Received role changes must update an already open read-only follower window.
+units.player.leader, units.party1.leader = false, true
+onEvent(eventFrame, "GROUP_ROSTER_UPDATE")
+roleFrame:Show()
+onEvent(eventFrame, "CHAT_MSG_ADDON", "RMFOREVER1", "OVR_SET:ada-ash:TANK", "PARTY", "Ada-Ash")
+tick(0.3)
+local function roleButtonFor(name)
+  for _, frame in ipairs(allFrames) do
+    if frame.parent == roleFrame and frame.text and frame.text:find(name, 1, true) then return frame end
+  end
+end
+local remoteRole = assert(roleButtonFor("Ada-Ash"))
+assert(remoteRole.text:find("[TANK]", 1, true), "remote role assignment did not refresh the open role window")
+assert(remoteRole.enabled == false, "followers should see disabled role-edit controls")
+onEvent(eventFrame, "CHAT_MSG_ADDON", "RMFOREVER1", "OVR_CLR", "PARTY", "Ada-Ash")
+tick(0.3)
+assert(remoteRole.text:find("AUTO:HEALER", 1, true), "remote clear did not refresh the open role window")
+units.player.leader, units.party1.leader = true, false
+onEvent(eventFrame, "GROUP_ROSTER_UPDATE")
+tick(0.3)
+assert(remoteRole.enabled ~= false, "leader controls stayed disabled after leadership changed")
+roleFrame:Hide()
+
+SlashCmdList.RAIDMANAFOREVER("scale 1.2")
+assert(mainFrame.scale == 1.2, "scale command did not apply to the mana window")
+SlashCmdList.RAIDMANAFOREVER("width 420")
+assert(mainFrame.width == 420, "width command did not resize the mana window")
+SlashCmdList.RAIDMANAFOREVER("scale 9")
+SlashCmdList.RAIDMANAFOREVER("width 10")
+assert(mainFrame.scale >= 0.7 and mainFrame.scale <= 1.5 and mainFrame.width >= 260 and mainFrame.width <= 600,
+  "invalid dimensions escaped their supported ranges")
+local escapeFrames = {}
+for _, name in ipairs(UISpecialFrames) do escapeFrames[name] = true end
+assert(escapeFrames.RaidManaForeverOptionsFrame and escapeFrames.RaidManaForeverRoleFrame,
+  "settings and roles cannot be closed using Escape")
+
+-- Pending alerts coalesce and preserve the critical recovery boundary.
+resetAlertScenario()
+units.party1.mana = 40
+tick(0.3)
+units.party1.mana = 10
+tick(0.3)
+tick(1.5)
+tick(1.5)
+assert(#chatMessages == 1 and chatMessages[1].message:find("CRITICAL", 1, true),
+  "LOW-to-CRITICAL escalation sent an obsolete LOW warning")
+resetAlertScenario()
+units.party1.mana = 18 -- 9%
+tick(0.3)
+tick(1.5)
+assert(#chatMessages == 1 and chatMessages[1].message:find("CRITICAL", 1, true))
+units.party1.mana = 26 -- 13%, below the critical recovery boundary
+tick(0.3)
+units.party1.mana = 18
+tick(46)
+tick(1.5)
+assert(#chatMessages == 1, "critical warning rearmed without reaching its recovery boundary")
+units.party1.mana = 32 -- 16%, recovery permits a future critical crossing
+tick(0.3)
+units.party1.mana = 18
+tick(0.3)
+tick(1.5)
+assert(#chatMessages == 2, "critical warning failed to rearm after genuine recovery")
+
+resetAlertScenario()
+instanceGroup = true
+units.party1.mana = 40
+tick(0.3)
+tick(1.5)
+assert(#chatMessages == 1 and chatMessages[1].channel == "INSTANCE_CHAT", "instance alerts used party chat")
+onEvent(eventFrame, "GROUP_ROSTER_UPDATE")
+addonMessages = {}
+for _ = 1, 4 do tick(1.2) end
+assert(#addonMessages > 0 and addonMessages[1].channel == "INSTANCE_CHAT", "instance synchronization used party chat")
+instanceGroup = false
+
+-- Manual drafts work during automatic-chat restrictions and never send directly.
+SlashCmdList.RAIDMANAFOREVER("alerts off")
+chatLocked, outgoingChatRestricted = true, true
+local messagesBeforeDraft = #chatMessages
+local draftsBefore = #chatDrafts
+SlashCmdList.RAIDMANAFOREVER("message")
+assert(#chatDrafts == draftsBefore + 1 and chatDrafts[#chatDrafts]:find("^/p "), "manual message was not prepared in party chat")
+assert(#chatMessages == messagesBeforeDraft, "manual prepare automatically sent group chat")
+assert(RaidManaForeverSetting_prepare and RaidManaForeverSetting_prepare.scripts.OnClick,
+  "manual message button is missing")
+instanceGroup = true
+RaidManaForeverSetting_prepare.scripts.OnClick()
+assert(chatDrafts[#chatDrafts]:find("^/i ") and #chatMessages == messagesBeforeDraft,
+  "manual instance draft did not use /i or sent automatically")
+restrictionsEnabled = true
+SlashCmdList.RAIDMANAFOREVER("message")
+assert(chatDrafts[#chatDrafts]:find("restricted", 1, true) and not chatDrafts[#chatDrafts]:find("%%"),
+  "restricted manual drafts must use a generic check without invented percentages")
+restrictionsEnabled = false
+instanceGroup = false
+raidRosterCount = 3
+SlashCmdList.RAIDMANAFOREVER("message")
+assert(chatDrafts[#chatDrafts]:find("^/raid ") and #chatMessages == messagesBeforeDraft,
+  "manual raid draft used the wrong channel or sent automatically")
+raidRosterCount = 0
+instanceGroup, chatLocked, outgoingChatRestricted = false, false, false
+
+-- Unknown remote cooldowns are not treated as confirmed ready, while observed
+-- casts persist on wall time and expire without needing a mana/aura event.
+units.party1.classFile, units.party1.level, units.party1.role = "DRUID", 40, "HEALER"
+units.party1.mana = 200
+RaidManaForeverDB.innervateCooldowns["ada-ash"] = nil
+onEvent(eventFrame, "GROUP_ROSTER_UPDATE")
+tick(0.3)
+assert(not displayedNames():find("RDY", 1, true), "unknown Innervate cooldown was marked ready")
+onEvent(eventFrame, "UNIT_SPELLCAST_SUCCEEDED", "party1", "cast-guid", 29166)
+tick(0.3)
+local observedCooldown = RaidManaForeverDB.innervateCooldowns["ada-ash"]
+assert(type(observedCooldown) == "table" and observedCooldown.expiresAt > wallNow,
+  "observed Innervate did not persist a wall-clock expiry")
+assert(displayedNames():find("CD", 1, true), "observed Innervate cooldown marker missing")
+now = 1 -- emulate a reset of the uptime clock, not wall time
+onEvent(eventFrame, "GROUP_ROSTER_UPDATE")
+tick(0.3)
+assert(displayedNames():find("CD", 1, true), "uptime reset invalidated a wall-clock cooldown")
+tick(361)
+assert(displayedNames():find("RDY", 1, true), "expired cooldown remained stale without a unit event")
+RaidManaForeverDB.innervateCooldowns["ada-ash"] = 99999999
+onEvent(eventFrame, "GROUP_ROSTER_UPDATE")
+tick(0.3)
+assert(not displayedNames():find("RDY", 1, true) and not displayedNames():find("CD", 1, true),
+  "legacy uptime-based cooldown was trusted after migration")
+
+-- The player's spell API can establish readiness, but restricted fields and a
+-- global cooldown must not be mistaken for a readable Innervate cooldown.
+function UnitIsUnit(unit, other) return unit == other end
+units.player.level = 40
+RaidManaForeverDB.innervateCooldowns["ada-oak"] = nil
+local ownCooldown = { startTime = 0, duration = 0, isEnabled = true, modRate = 1 }
+C_Spell.GetSpellCooldown = function() return ownCooldown end
+local function playerLabel()
+  for i = 2, 80, 2 do
+    local label = mainFrame.fontStrings[i]
+    if label.shown and label.text and label.text:find("Ada-Oak", 1, true) then return label.text end
+  end
+  error("player row missing")
+end
+onEvent(eventFrame, "UNIT_POWER_UPDATE", "player", "MANA")
+tick(0.3)
+assert(playerLabel():find("RDY", 1, true), "readable player cooldown API did not establish readiness")
+ownCooldown = { startTime = now, duration = secretMana, isEnabled = true, modRate = 1 }
+onEvent(eventFrame, "UNIT_POWER_UPDATE", "player", "MANA")
+tick(0.3)
+assert(not playerLabel():find("RDY", 1, true) and not playerLabel():find("CD", 1, true),
+  "restricted player cooldown fields were interpreted as readable")
+ownCooldown = { startTime = now, duration = 1.5, isEnabled = true, modRate = 1 }
+onEvent(eventFrame, "UNIT_POWER_UPDATE", "player", "MANA")
+tick(0.3)
+assert(not playerLabel():find("CD", 1, true), "global cooldown was displayed as Innervate cooldown")
+
+-- A remote player can cast unobserved after leaving the group. An expired
+-- historical deadline must not claim readiness when that player rejoins.
+onEvent(eventFrame, "UNIT_SPELLCAST_SUCCEEDED", "party1", "cast-guid", 29166)
+tick(361)
+assert(displayedNames():find("RDY", 1, true), "continuously observed expiry did not establish readiness")
+local absentDruid = units.party1
+units.party1 = nil
+onEvent(eventFrame, "GROUP_ROSTER_UPDATE")
+tick(0.3)
+units.party1 = absentDruid
+onEvent(eventFrame, "GROUP_ROSTER_UPDATE")
+tick(0.3)
+local returningName
+for i = 2, 80, 2 do
+  local label = mainFrame.fontStrings[i]
+  if label.shown and label.text and label.text:find("Ada-Ash", 1, true) then returningName = label.text; break end
+end
+assert(returningName and returningName:find("UNK", 1, true) and not returningName:find("RDY", 1, true),
+  "returning druid was marked ready from an expired historical cooldown")
+
+-- The compact status remains available on the main display rather than requiring
+-- a settings visit to explain blocked announcements.
+local function compactStatus() return mainFrame.fontStrings[#mainFrame.fontStrings].text end
+SlashCmdList.RAIDMANAFOREVER("alerts off")
+tick(0.3)
+assert(compactStatus():find("Alerts off", 1, true), "main display does not explain disabled alerts")
+SlashCmdList.RAIDMANAFOREVER("alerts on")
+chatLocked = true
+tick(0.3)
+assert(compactStatus():find("Chat restricted", 1, true), "main display does not explain chat restrictions")
+chatLocked, restrictionsEnabled = false, true
+onEvent(eventFrame, "ADDON_RESTRICTION_STATE_CHANGED")
+tick(0.3)
+assert(compactStatus():find("Mana restricted", 1, true), "main display does not explain mana restrictions")
+restrictionsEnabled = false
+units.player.leader, units.party1.leader = false, true
+SlashCmdList.RAIDMANAFOREVER("sender auto")
+onEvent(eventFrame, "CHAT_MSG_ADDON", "RMFOREVER1", "PING", "PARTY", "Ada-Ash")
+tick(0.3)
+assert(compactStatus():find("Another announcer active", 1, true), "auto sender ownership is not shown on the main display")
+units.player.leader, units.party1.leader = true, false
+SlashCmdList.RAIDMANAFOREVER("sender leader")
+SlashCmdList.RAIDMANAFOREVER("alerts off")
+
+-- Native minimap buttons honor square maps, and cede dragging/positioning when
+-- a collector reparents the button into its own container.
+function GetMinimapShape() return "SQUARE" end
+SlashCmdList.RAIDMANAFOREVER("reset")
+assert(math.abs(math.abs(minimapButton.point[4]) - 80) < 0.01
+  and math.abs(math.abs(minimapButton.point[5]) - 80) < 0.01, "native button does not follow a square minimap edge")
+function GetCursorPosition() return 200, 100 end
+atan2 = math.atan -- Fengari uses Lua 5.3's two-argument atan.
+minimapButton.scripts.OnDragStart(minimapButton)
+assert(minimapButton.scripts.OnUpdate, "native minimap dragging did not start")
+minimapButton.scripts.OnUpdate()
+assert(RaidManaForeverDB.minimap.minimapPos == 0, "native drag angle was not saved")
+minimapButton:SetParent(newFrame("MockButtonCollector"))
+local collectorPoint = minimapButton.point
+minimapButton.scripts.OnUpdate()
+assert(not minimapButton.scripts.OnUpdate, "native drag did not stop after collector ownership changed")
+SlashCmdList.RAIDMANAFOREVER("reset")
+assert(minimapButton.point == collectorPoint, "native positioning fought a collector after reparenting")
+minimapButton.scripts.OnDragStart(minimapButton)
+assert(not minimapButton.scripts.OnUpdate, "native dragging began inside a collector")
+
+-- Full-name hover regions must preserve the existing row-drag interaction.
+SlashCmdList.RAIDMANAFOREVER("unlock")
+local dragRow
+for _, frame in ipairs(allFrames) do
+  if frame.parent == mainFrame and frame.fullName and frame.shown then dragRow = frame; break end
+end
+assert(dragRow and dragRow.scripts.OnDragStart and dragRow.scripts.OnDragStop, "name tooltips intercepted window dragging")
+dragRow.scripts.OnDragStart(dragRow)
+assert(mainFrame.moving, "dragging a player row did not move the mana window")
+mainFrame:SetPoint("TOPLEFT", UIParent, "TOPLEFT", 38, -74)
+dragRow.scripts.OnDragStop(dragRow)
+assert(not mainFrame.moving and RaidManaForeverDB.x == 38 and RaidManaForeverDB.y == -74,
+  "row dragging did not save the final position")
+SlashCmdList.RAIDMANAFOREVER("lock")
+assert(dragRow.mouseEnabled == false, "locked rows must remain click-through")
+dragRow.scripts.OnDragStart(dragRow)
+assert(not mainFrame.moving, "locked row still allowed dragging")
+
+-- Upgrading from a version that persisted automatic solo hiding must not leave
+-- the addon permanently hidden. A new explicit hide persists on later loads.
+local function reloadVisibility(saved)
+  RaidManaForeverDB = saved
+  assert(loadfile("RaidManaForever.lua"))("RaidManaForever")
+  for i = #allFrames, 1, -1 do
+    if allFrames[i].events.ADDON_LOADED then
+      allFrames[i].scripts.OnEvent(allFrames[i], "ADDON_LOADED", "RaidManaForever")
+      return RaidManaForeverFrame
+    end
+  end
+  error("reload event frame missing")
+end
+local upgraded = reloadVisibility({ visible = false, autoGroupVisibility = true })
+assert(RaidManaForeverDB.visible and RaidManaForeverDB.visibilityVersion == 1 and upgraded:IsShown(),
+  "legacy auto-hidden state became a permanent manual hide")
+SlashCmdList.RAIDMANAFOREVER("hide")
+local hiddenReload = reloadVisibility(RaidManaForeverDB)
+assert(not RaidManaForeverDB.visible and not hiddenReload:IsShown(), "new manual hide was lost on reload")
+local legacyManual = reloadVisibility({ visible = false, autoGroupVisibility = false })
+assert(not RaidManaForeverDB.visible and not legacyManual:IsShown(), "legacy explicit hide was not preserved")
 
 print("RaidManaForever smoke tests passed")

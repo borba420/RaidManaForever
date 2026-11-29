@@ -1,2 +1,11 @@
 package-as: RaidManaForever
 manual-changelog: CHANGELOG.txt
+ignore:
+  - tests
+  - .github
+  - tools
+  - artwork
+  - output
+  - BlacklistForever
+  - BETA_TESTING.md
+  - .omx

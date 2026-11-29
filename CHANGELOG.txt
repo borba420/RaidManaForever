@@ -1,5 +1,20 @@
 Raid Mana Forever Changelog
 
+v0.1.0-beta.4
+- Refreshes mana values when the window reopens and when players die, resurrect, disconnect, or reconnect.
+- Manual visibility is preserved through roster changes; Hide when solo no longer overwrites that preference.
+- Migrates legacy auto-hidden solo state once on upgrade, while preserving explicit hides made with automatic visibility disabled.
+- Shows OFFLINE and empty-view states explicitly, and calculates group readiness from living, connected mana users.
+- Coalesces pending LOW/CRITICAL warnings for the same healer and fixes critical recovery hysteresis.
+- Routes group messages and role synchronization to instance chat when the group uses that category.
+- Adds a manual group-message draft through /raidmana message, with a generic mana check when percentages are restricted.
+- Adds a compact main-window alert status, adjustable width/scale, full-name tooltips, and Escape-to-close for settings and roles.
+- Refreshes open role assignments after remote updates and explains disabled non-leader editing controls.
+- Distinguishes unknown Innervate cooldowns from known readiness, persists observed cooldown expiry with wall-clock time, and refreshes expiry markers.
+- CI and release jobs require the smoke-suite success marker so Fengari script errors cannot silently pass.
+- Release tags must match the TOC version; developer files and other-addon workspace files are excluded from packages.
+- Beta.4 requires an in-game verification pass; mocked checks do not replace live client testing.
+
 v0.1.0-beta.3
 - Replaced the stacked settings buttons with Display, Healer Alerts, Roles, and Minimap sections, plus a live alert-status readout and group-chat test button.
 - Healer alerts now scan every eligible group member independently of the selected display view and keep retrying unsent crossings when sender/chat eligibility changes.

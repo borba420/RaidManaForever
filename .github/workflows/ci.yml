@@ -4,6 +4,9 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -12,7 +15,14 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Parse Lua source
-        run: npx --yes luaparse RaidManaForever.lua > /dev/null
+      - name: Parse addon and test Lua
+        run: |
+          npx --yes luaparse RaidManaForever.lua > /dev/null
+          npx --yes luaparse tests/smoke.lua > /dev/null
       - name: Run mocked Forever smoke tests
-        run: npx --yes --package fengari-node-cli fengari tests/smoke.lua
+        shell: bash
+        run: |
+          set -euo pipefail
+          test_output=$(npx --yes --package fengari-node-cli fengari tests/smoke.lua 2>&1)
+          printf '%s\n' "$test_output"
+          grep -qx 'RaidManaForever smoke tests passed' <<< "$test_output"

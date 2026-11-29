@@ -1,17 +1,19 @@
 # Raid Mana Forever
 
+The separate [Blacklisted: Forever](https://github.com/borba420/BlacklistForever) addon provides personal blacklist reasons, current/previous group selection, separate chat transcripts, and manual group warnings. Install its `BlacklistForever` folder separately.
+
 ![Raid Mana Forever logo](RaidManaForever.png)
 
-Raid Mana Forever is a lightweight party/raid mana overview for World of Warcraft: Forever. This beta port is based on RaidManaTBC v1.0.12 and targets the current Forever beta client (`1.60.1.70205`, interface `16001`).
+Raid Mana Forever is a lightweight party/raid mana overview for World of Warcraft: Forever. This beta port is based on RaidManaTBC v1.0.12 and targets interface `16001`. The last documented client check was beta build `1.60.1.70205`; the changes in `0.1.0-beta.4` still need an in-game pass on the current client.
 
 ## Forever compatibility
 
 Forever uses the modern addon API and its secret-value restrictions. Raid Mana Forever therefore has two display modes automatically:
 
-- When mana is readable, it preserves weighted/mean averages, low/high sorting, threshold colors, fast-drop markers, and healer alerts.
+- When mana is readable, it preserves weighted/mean averages, low/high sorting, threshold colors, fast-drop markers, and healer alerts. Readiness averages include only living, connected mana users in the selected view. Visible dead and offline members show `DEAD` and `OFFLINE`; an empty view says no mana users or no healers were detected.
 - When Blizzard restricts mana analysis, it keeps roster order and sends each percentage directly to a protected UI text region. Averages, sorting, thresholds, drop detection, and automatic alerts pause until readable data returns.
 
-The addon uses `C_Spell`, `C_UnitAuras`, `C_ChatInfo`, full first-name/surname identities, chunked override synchronization, and Forever's six-minute Innervate cooldown. Druids below Innervate's learned level are not marked ready or suggested as casters.
+The addon uses `C_Spell`, `C_UnitAuras`, `C_ChatInfo`, full first-name/surname identities, chunked override synchronization, and Forever's six-minute Innervate cooldown. Druids below Innervate's learned level are not marked ready or suggested as casters. An unobserved cooldown is unknown rather than assumed ready. Observed cooldowns use wall-clock expiry so a machine restart cannot extend a saved uptime-based timer; unsafe legacy timer values become unknown. Cooldown markers refresh when their deadline expires.
 
 ## Install the beta
 
@@ -22,9 +24,17 @@ The addon uses `C_Spell`, `C_UnitAuras`, `C_ChatInfo`, full first-name/surname i
 
 The core frame and minimap button have no external dependency. When LibDataBroker and LibDBIcon are already available, the addon integrates with them; otherwise it creates its own draggable minimap button.
 
-Settings are grouped into Display, Healer Alerts, Roles, and Minimap. The alert-status readout explains why messages are waiting or blocked. Enable group announcements in Healer Alerts, choose Leader only or Auto single sender, and use Send test to check group chat. The test uses a sample message; it does not test secret mana thresholds. Existing saved settings are preserved, including alerts being switched off.
+Settings are grouped into Display, Healer Alerts, Roles, and Minimap. The alert-status readout explains why messages are waiting or blocked, and the main window also shows a compact status. Enable group announcements in Healer Alerts, choose Leader only or Auto single sender, and use Send test to check group chat. The test uses a sample message; it does not test secret mana thresholds. Existing saved settings are preserved, including alerts being switched off.
 
 Automatic healer announcements require readable mana and client permission to send chat. During Forever restrictions, percentages can remain visible while automatic LOW/CRITICAL messages are unavailable.
+
+Use `/raidmana message` to prepare a group message manually. It opens ordinary chat with `/p`, `/raid`, or `/i` chosen for your current group; review the text and press Enter to send it yourself. When mana is secret, the draft uses a generic mana-check request and never invents percentages. Preparing the draft does not send a message and does not require you to be the automatic announcer.
+
+LOW alerts begin below 25% and reset after recovery to 30%; CRITICAL alerts begin below 10% and reset after recovery to 15%. Pending warnings for one healer coalesce so a rapid drop replaces LOW with CRITICAL. Messages remain spaced and are rechecked before delivery.
+
+Manual show/hide is remembered independently of Hide when solo. Reopening the window refreshes it immediately. Adjust the mana-window scale and width in settings or with the commands below. Hover a row for the full character name. Escape closes settings and role assignments. Followers can inspect shared roles; only the leader can edit them, and an open role list refreshes when assignments arrive remotely.
+
+On the first upgrade to beta.4, automatic-visibility users start with the window enabled, since older versions saved solo auto-hiding as the same flag as manual hiding. It will still hide while solo. After this one-time migration, explicit show/hide choices persist. Existing explicit hides with automatic visibility disabled are preserved. Full-name hover tooltips on the main window are available while unlocked; locking keeps its rows click-through.
 
 ## Commands
 
@@ -35,16 +45,22 @@ Run `/raidmana` for the complete in-game command list. Common commands:
 - `/raidmana mode weighted|mean`
 - `/raidmana sort low|high`
 - `/raidmana alerts on|off`
+- `/raidmana message`
+- `/raidmana scale <0.7-1.5>`
+- `/raidmana width <260-600>`
 - `/raidmana set <full-name> healer|tank|dps`
 - `/raidmana options`
 
 ## Development checks
 
-The smoke test runs the addon against a mocked Forever API, including surname collisions, low-level Innervate eligibility, 255-byte addon-message limits, and secret mana values:
+The smoke test runs the addon against a mocked Forever API, including surname collisions, restricted values, alert thresholds, queue coalescing, visibility/status refreshes, Innervate state, group chat drafts, role synchronization, and 255-byte addon-message limits:
 
 ```powershell
 npx --yes luaparse RaidManaForever.lua > $null
+npx --yes luaparse tests/smoke.lua > $null
 npx --yes --package fengari-node-cli fengari tests/smoke.lua
 ```
+
+Check for the final `RaidManaForever smoke tests passed` line. Fengari can print a Lua script error while returning exit code zero; CI and release workflows therefore require that explicit success line. Tag-triggered release builds also require the tag version to match the TOC. Packages exclude tests, tools, preview/artwork source directories, and the separate Blacklist addon folder.
 
 See [BETA_TESTING.md](BETA_TESTING.md) for the in-client verification matrix.
