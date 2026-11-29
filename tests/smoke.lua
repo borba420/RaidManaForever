@@ -3,6 +3,7 @@ local secretFraction = {}
 local secretPercent = {}
 local restrictionsEnabled = false
 local restrictPlayer = false
+local percentValuesReadable = false
 local aurasRestricted = false
 local auraIndexRestricted = false
 local auraApiFailure = false
@@ -263,7 +264,7 @@ function UnitPower(unit)
   return units[unit].mana
 end
 function UnitPowerPercent(unit, _, _, curve)
-  if restrictionsEnabled and (unit ~= "player" or restrictPlayer) then
+  if restrictionsEnabled and not percentValuesReadable and (unit ~= "player" or restrictPlayer) then
     return curve == CurveConstants.ScaleTo100 and secretPercent or secretFraction
   end
   local data = units[unit]
@@ -526,13 +527,14 @@ assert(statusText.text:find("OFF", 1, true), "disabled alerts were not explained
 SlashCmdList.RAIDMANAFOREVER("alerts on")
 outgoingChatRestricted = true
 tick(0.3)
-assert(statusText.text:find("realm restricts", 1, true), "realm chat restrictions were not explained")
-outgoingChatRestricted = false
+assert(statusText.text:find("Ready", 1, true) and statusText.text:find("synchronization", 1, true),
+  "addon synchronization policy was incorrectly presented as a visible-chat ban")
 local testButton = RaidManaForeverSetting_test
 local testCount = #chatMessages
 testButton.scripts.OnClick()
 assert(#chatMessages == testCount + 1, "settings test message was not submitted")
 assert(chatMessages[#chatMessages].message:find("Test message", 1, true), "settings test consumed healer data")
+outgoingChatRestricted = false
 optionsFrame:Hide()
 resetAlertScenario()
 
@@ -622,7 +624,7 @@ restrictionsEnabled = true
 restrictPlayer = true
 onEvent(eventFrame, "ADDON_RESTRICTION_STATE_CHANGED")
 onUpdate(eventFrame, 0.3)
-assert(mainFrame.fontStrings[1].text == "Mana (All): analysis restricted", "restricted header was not shown")
+assert(mainFrame.fontStrings[1].text == "Mana (All): order paused (secret)", "restricted header did not explain paused ordering")
 local formattedSecret = false
 local formattedScaled = false
 local formattedUnscaled = false
@@ -1073,6 +1075,75 @@ local snapshotsBeforeOutsider = snapshotsSent()
 onEvent(eventFrame, "CHAT_MSG_ADDON", "RMFOREVER1", "PING", "WHISPER", "Outsider-Name")
 for _ = 1, 3 do tick(1.2) end
 assert(snapshotsSent() == snapshotsBeforeOutsider, "a non-member triggered role synchronization")
+
+-- Visible group chat and hidden addon synchronization have separate policies.
+outgoingChatRestricted, chatLocked = true, false
+units.player.leader, units.party1.leader = true, false
+SlashCmdList.RAIDMANAFOREVER("sender leader")
+resetAlertScenario()
+local commsBeforeVisibleAlert = #addonMessages
+units.party1.mana = 40
+tick(0.3); tick(1.5)
+assert(#chatMessages == 1, "addon-sync restrictions incorrectly blocked a visible healer announcement")
+assert(#addonMessages == commsBeforeVisibleAlert, "restricted hidden addon messages were transmitted")
+units.player.leader, units.party1.leader = false, true
+SlashCmdList.RAIDMANAFOREVER("sender auto")
+resetAlertScenario()
+units.party1.mana = 40
+tick(0.3); tick(3.1); tick(1.5)
+assert(#chatMessages == 0, "Auto elected a follower without working peer synchronization")
+optionsFrame:Show(); tick(0.3)
+assert(statusText.text:find("leader-only fallback", 1, true), "restricted-sync Auto fallback was not explained")
+units.player.leader, units.party1.leader = true, false
+tick(0.3); tick(1.5)
+assert(#chatMessages == 1, "Auto leader fallback did not announce over working visible chat")
+resetAlertScenario()
+chatLocked = true
+units.party1.mana = 40
+tick(0.3); tick(1.5)
+assert(#chatMessages == 0, "actual chat lockdown was ignored while separating comms restrictions")
+chatLocked, outgoingChatRestricted = false, false
+SlashCmdList.RAIDMANAFOREVER("alerts off")
+SlashCmdList.RAIDMANAFOREVER("sender leader")
+
+-- Mana order is checked by actual rendered row order, including a readable
+-- percentage supplied separately from secret raw resource amounts.
+SlashCmdList.RAIDMANAFOREVER("view all")
+SlashCmdList.RAIDMANAFOREVER("show")
+units.player.mana, units.player.maxMana = 80, 100
+units.party1.mana, units.party1.maxMana = 40, 200
+restrictionsEnabled, restrictPlayer, percentValuesReadable = false, false, false
+onEvent(eventFrame, "GROUP_ROSTER_UPDATE")
+SlashCmdList.RAIDMANAFOREVER("sort low"); tick(0.3)
+assert(mainFrame.fontStrings[2].text:find("Ada-Ash", 1, true), "lowest-first mana ordering failed")
+SlashCmdList.RAIDMANAFOREVER("sort high"); tick(0.3)
+assert(mainFrame.fontStrings[2].text:find("Ada-Oak", 1, true), "highest-first mana ordering failed")
+RaidManaForeverSetting_sort.scripts.OnClick(); tick(0.3)
+assert(mainFrame.fontStrings[2].text:find("Ada-Ash", 1, true), "mana order settings control did not reorder rows")
+restrictionsEnabled, restrictPlayer = true, true
+onEvent(eventFrame, "ADDON_RESTRICTION_STATE_CHANGED"); tick(0.3)
+assert(RaidManaForeverSetting_sort.enabled == false and RaidManaForeverSetting_sort.text:find("Paused", 1, true),
+  "secret percentages did not visibly pause sorting")
+SlashCmdList.RAIDMANAFOREVER("sort high"); tick(0.3)
+assert(RaidManaForeverDB.sort == "high", "paused sorting lost the requested preference")
+percentValuesReadable = true
+onEvent(eventFrame, "UNIT_POWER_UPDATE", "party1", "MANA"); tick(0.3)
+assert(RaidManaForeverSetting_sort.enabled and mainFrame.fontStrings[2].text:find("Ada-Oak", 1, true),
+  "readable percentages could not resume sorting while raw mana stayed secret")
+SlashCmdList.RAIDMANAFOREVER("sort low"); tick(0.3)
+assert(mainFrame.fontStrings[2].text:find("Ada-Ash", 1, true)
+  and displayValue("Ada-Ash"):find("20.0%", 1, true), "percent-only lowest-first ordering or display was incorrect")
+SlashCmdList.RAIDMANAFOREVER("message")
+assert(chatDrafts[#chatDrafts]:find("Ada-Ash 20.0%", 1, true), "manual message ignored a readable percentage")
+resetAlertScenario()
+units.party1.mana = 40
+tick(0.3); tick(1.5)
+assert(#chatMessages == 1, "a readable percent-only healer could not trigger an automatic alert")
+SlashCmdList.RAIDMANAFOREVER("alerts off")
+restrictionsEnabled, restrictPlayer, percentValuesReadable = false, false, false
+onEvent(eventFrame, "ADDON_RESTRICTION_STATE_CHANGED"); tick(0.3)
+assert(RaidManaForeverSetting_sort.enabled, "mana sorting stayed paused after restrictions ended")
+optionsFrame:Hide()
 
 -- Native minimap buttons honor square maps, and cede dragging/positioning when
 -- a collector reparents the button into its own container.

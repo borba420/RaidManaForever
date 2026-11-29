@@ -69,12 +69,11 @@ local DEFAULTS = {
 }
 
 local LATEST_CHANGELOG = {
-  "v0.1.0-beta.5",
-  "- Healers require an assigned HEALER role or an explicit manual override.",
-  "- Missing or unreadable roles remain unassigned; healing-capable classes are never guessed.",
-  "- Role labels and tooltips distinguish manual assignments from group roles.",
-  "- Auto announcers wait for peer discovery and skip disconnected addon users.",
-  "- Addon messages from outside the current group are ignored.",
+  "v0.1.0-beta.6",
+  "- Visible group chat no longer pauses just because addon synchronization is restricted.",
+  "- Auto uses leader-only fallback when peer synchronization is unavailable.",
+  "- Mana ordering can use readable percentages even when raw totals are secret.",
+  "- Secret percentages clearly pause ordering; the chosen order resumes when readable.",
 }
 
 local db
@@ -125,6 +124,7 @@ local healerAlertElapsed = 0
 local commElapsed = 0
 local cooldownRefreshElapsed = 0
 local roleEditNote
+local manaSortRestricted = false
 local alertElectionSignature
 local alertElectionReadyAt = 0
 
@@ -644,6 +644,28 @@ local function IsChatMessagingLocked(checkAddonPolicy)
   return false
 end
 
+local function AreAddonCommsRestricted()
+  return C_ChatInfo and C_ChatInfo.AreOutgoingAddonChatMessagesRestricted
+    and C_ChatInfo.AreOutgoingAddonChatMessagesRestricted() or false
+end
+
+local function GetReadableManaPercent(unit, manaType, currentMana, maxMana)
+  if IsAccessibleValue(currentMana) and IsAccessibleValue(maxMana)
+    and type(currentMana) == "number" and type(maxMana) == "number" then
+    if maxMana <= 0 then return nil, nil end
+    local pct = currentMana / maxMana * 100
+    return pct, pct
+  end
+  if UnitPowerPercent and MANA_PERCENT_CURVE then
+    local ok, pct = pcall(UnitPowerPercent, unit, manaType, false, MANA_PERCENT_CURVE)
+    if ok then
+      if IsAccessibleValue(pct) and type(pct) == "number" then return pct, pct end
+      return nil, pct -- A secret percentage may only go to the display sink.
+    end
+  end
+  return nil, nil
+end
+
 local QueueAddonMessage
 
 local function SendAddonPing()
@@ -1159,7 +1181,7 @@ local function GetAlertChatChannel()
 end
 
 local function SendChatMessageSafe(msg, channel)
-  if not msg or not channel or IsChatMessagingLocked(true) then
+  if not msg or not channel or IsChatMessagingLocked(false) then
     return false
   end
   local send = C_ChatInfo and C_ChatInfo.SendChatMessage or SendChatMessage
@@ -1212,7 +1234,7 @@ local function ProcessHealerAlertQueue(elapsed)
     return
   end
   local queued = healerAlertQueue[1]
-  if not queued or IsChatMessagingLocked(true) then
+  if not queued or IsChatMessagingLocked(false) then
     return
   end
 
@@ -1249,16 +1271,11 @@ local function ProcessHealerAlertQueue(elapsed)
   local manaType = Enum and Enum.PowerType and Enum.PowerType.Mana or 0
   local maxMana = UnitPowerMax(targetUnit, manaType)
   local currentMana = UnitPower(targetUnit, manaType)
-  if not IsAccessibleValue(maxMana)
-    or not IsAccessibleValue(currentMana)
-    or type(maxMana) ~= "number"
-    or type(currentMana) ~= "number"
-    or maxMana <= 0
-  then
+  local currentPct = GetReadableManaPercent(targetUnit, manaType, currentMana, maxMana)
+  if currentPct == nil then
     table.remove(healerAlertQueue, 1)
     return
   end
-  local currentPct = (currentMana / maxMana) * 100
   -- The queue runs before the regular evaluator: escalate using current mana
   -- here too, so a newly critical healer is never announced as LOW first.
   if currentPct < 10 and queued.stage < 3 then
@@ -1288,9 +1305,15 @@ IsAlertSender = function()
   if db.alertSenderMode ~= "auto" then
     return IsPlayerGroupLeader()
   end
-  if IsChatMessagingLocked(true) then
+  if IsChatMessagingLocked(false) then
     alertElectionSignature = nil
     return false
+  end
+  if AreAddonCommsRestricted() then
+    -- Visible chat may work while hidden peer pings do not. Without peer
+    -- discovery, leader-only fallback avoids every installed client announcing.
+    alertElectionSignature = nil
+    return IsPlayerGroupLeader()
   end
 
   local playerKey = GetPlayerKey()
@@ -1468,13 +1491,13 @@ local function EvaluateHealerAlerts()
         if eligible then
           local currentMana = UnitPower(unit, manaType)
           local maxMana = UnitPowerMax(unit, manaType)
-          if not IsAccessibleValue(currentMana) or not IsAccessibleValue(maxMana) then
+          local pct = GetReadableManaPercent(unit, manaType, currentMana, maxMana)
+          if pct == nil then
             healerAlertRestrictedCount = healerAlertRestrictedCount + 1
             healerAlertStageByName[key] = nil
             healerAlertSentStageByName[key] = nil
-          elseif type(currentMana) == "number" and type(maxMana) == "number" and maxMana > 0 then
+          else
             healerAlertReadableCount = healerAlertReadableCount + 1
-            local pct = (currentMana / maxMana) * 100
             local previousStage = healerAlertStageByName[key] or 0
             local stage = GetHealerAlertStage(pct, previousStage)
             local sentStage = healerAlertSentStageByName[key] or 0
@@ -1504,6 +1527,7 @@ end
 
 local function BuildEntries()
   wipe(entries)
+  manaSortRestricted = false
 
   local totalCurrent = 0
   local totalMax = 0
@@ -1526,6 +1550,7 @@ local function BuildEntries()
         and type(classFile) == "string"
 
       if not identityReadable then
+        manaSortRestricted = true
         restrictedCount = restrictedCount + 1
         entries[#entries + 1] = {
           name = "Restricted " .. unit,
@@ -1558,18 +1583,17 @@ local function BuildEntries()
               innervateStatus = "", index = #entries + 1,
             }
           elseif not maxReadable or not currentReadable then
-            local powerPct
-            if UnitPowerPercent then
-              powerPct = UnitPowerPercent(unit, manaType, false, MANA_PERCENT_CURVE)
-            end
+            local pct, powerPct = GetReadableManaPercent(unit, manaType, currentMana, maxMana)
             local pctReadable = IsAccessibleValue(powerPct)
             local hasSecretPct = not pctReadable or type(powerPct) == "number"
+            if pct == nil then manaSortRestricted = true end
             restrictedCount = restrictedCount + 1
             entries[#entries + 1] = {
               name = name,
               classFile = classFile,
               role = role,
-              restricted = true,
+              restricted = pct == nil,
+              pct = pct,
               secretPct = powerPct,
               hasSecretPct = hasSecretPct,
               innervateStatus = "",
@@ -1608,7 +1632,7 @@ local function BuildEntries()
     end
   end
 
-  if restrictedCount == 0 then
+  if not manaSortRestricted then
     table.sort(entries, function(a, b)
       local aInactive = a.isDead or a.isOffline or false
       local bInactive = b.isDead or b.isOffline or false
@@ -1646,7 +1670,7 @@ local function Render()
   local avg, count, restrictedCount = BuildEntries()
   local viewLabel = (db.view == "healers") and "Healers" or "All"
   if restrictedCount > 0 then
-    headerText:SetText(string.format("Mana (%s): analysis restricted", viewLabel))
+    headerText:SetText(string.format(manaSortRestricted and "Mana (%s): order paused (secret)" or "Mana (%s): totals restricted", viewLabel))
   elseif #entries == 0 then
     headerText:SetText(db.view == "healers" and "No healers detected" or "No mana users")
   elseif count == 0 then
@@ -1795,12 +1819,10 @@ local function GetHealerAlertStatus()
   if IsChatMessagingLocked(false) then
     return "Paused: Forever has locked group chat."
   end
-  if C_ChatInfo and C_ChatInfo.AreOutgoingAddonChatMessagesRestricted
-    and C_ChatInfo.AreOutgoingAddonChatMessagesRestricted()
-  then
-    return "Paused: this realm restricts outgoing addon chat."
-  end
   if not IsAlertSender() then
+    if db.alertSenderMode == "auto" and AreAddonCommsRestricted() then
+      return "Addon sync restricted: Auto uses leader-only fallback. Group chat may still work."
+    end
     if db.alertSenderMode == "auto" and (GetTime and GetTime() or 0) < alertElectionReadyAt then
       return "Discovering the group announcer (3 seconds)."
     end
@@ -1817,6 +1839,9 @@ local function GetHealerAlertStatus()
   if lastChatError then
     return lastChatError
   end
+  if AreAddonCommsRestricted() then
+    return "Ready for group chat; addon synchronization is restricted. Auto uses leader-only fallback."
+  end
   return string.format("Ready: watching %d healer(s). %d message(s) queued.", healerAlertReadableCount, #healerAlertQueue)
 end
 
@@ -1825,13 +1850,15 @@ local function RefreshMainAlertStatus()
   local status, r, g, b = "Ready", 0.4, 0.9, 0.5
   if not db.healerAlerts then status, r, g, b = "Alerts off", 0.65, 0.65, 0.65
   elseif not IsInGroupNow() then status = "Waiting for group"
-  elseif IsChatMessagingLocked(true) then status, r, g, b = "Chat restricted (manual available)", 1, 0.7, 0.3
+  elseif IsChatMessagingLocked(false) then status, r, g, b = "Chat restricted (manual available)", 1, 0.7, 0.3
   elseif healerAlertRestrictedCount > 0 then status, r, g, b = "Mana restricted", 0.35, 0.75, 1
   elseif not IsAlertSender() then
-    status = db.alertSenderMode == "auto" and ((GetTime and GetTime() or 0) < alertElectionReadyAt
+    status = db.alertSenderMode == "auto" and AreAddonCommsRestricted() and "Leader announces (sync restricted)"
+      or db.alertSenderMode == "auto" and ((GetTime and GetTime() or 0) < alertElectionReadyAt
       and "Discovering announcer..." or "Another announcer active") or "Leader announces"
   elseif healerAlertReadableCount == 0 then status = "No healers detected"
-  elseif lastChatError then status, r, g, b = "Chat error - see settings", 1, 0.5, 0.4 end
+  elseif lastChatError then status, r, g, b = "Chat error - see settings", 1, 0.5, 0.4
+  elseif AreAddonCommsRestricted() then status = "Ready (addon sync restricted)" end
   mainStatusText:SetText(status); mainStatusText:SetTextColor(r, g, b)
   mainStatusText:SetWidth((db.width or 300) - 12)
 end
@@ -1850,9 +1877,10 @@ local function PrepareGroupManaMessage()
         and GetUnitFlag(UnitIsConnected, unit, false) and not GetUnitFlag(UnitIsDeadOrGhost, unit, true)
         and UnitUsesMana(unit, classFile) then
         local current, maximum = UnitPower(unit, manaType), UnitPowerMax(unit, manaType)
-        if not IsAccessibleValue(current) or not IsAccessibleValue(maximum) then restricted = true
-        elseif type(current) == "number" and type(maximum) == "number" and maximum > 0 then
-          list[#list + 1] = { name = name:gsub("|", ""):gsub("[%c]", " "), pct = current / maximum * 100 }
+        local pct = GetReadableManaPercent(unit, manaType, current, maximum)
+        if pct == nil then restricted = true
+        else
+          list[#list + 1] = { name = name:gsub("|", ""):gsub("[%c]", " "), pct = pct }
         end
       end
     end
@@ -1890,7 +1918,8 @@ local function RefreshOptionsUI()
     optionsButtons.mode:SetText(db.mode == "mean" and "Mean" or "Weighted")
   end
   if optionsButtons.sort then
-    optionsButtons.sort:SetText(db.sort == "high" and "Highest first" or "Lowest first")
+    optionsButtons.sort:SetText(manaSortRestricted and "Paused (secret)" or db.sort == "high" and "Highest first" or "Lowest first")
+    optionsButtons.sort:SetEnabled(not manaSortRestricted)
   end
   if optionsButtons.offline then
     optionsButtons.offline:SetText(db.showOffline and "On" or "Off")
@@ -2191,7 +2220,7 @@ local function HandleSlash(msg)
     if rest == "low" or rest == "high" then
       db.sort = rest
       MarkDirty()
-      Msg("Sort set to " .. rest .. ".")
+      Msg(manaSortRestricted and ("Sort preference saved: " .. rest .. ". Sorting resumes when percentages are readable.") or ("Sort set to " .. rest .. "."))
     else
       Msg("Usage: /raidmana sort low | high")
     end
@@ -2481,9 +2510,21 @@ local function CreateOptionsUI()
   control(display, "mode", "Average calculation", 76, function()
     db.mode = db.mode == "weighted" and "mean" or "weighted"
   end)
-  control(display, "sort", "Mana order", 108, function()
+  local sortControl = control(display, "sort", "Mana order", 108, function()
     db.sort = db.sort == "low" and "high" or "low"
   end)
+  if sortControl.SetMotionScriptsWhileDisabled then sortControl:SetMotionScriptsWhileDisabled(true) end
+  sortControl:SetScript("OnEnter", function(self)
+    if GameTooltip then
+      GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+      GameTooltip:AddLine("Mana order", 1, 1, 1)
+      GameTooltip:AddLine(manaSortRestricted
+        and "Percentages are secret. Roster order is shown; your saved mana order resumes when readable."
+        or "Sort living mana users by readable percentage. Dead and offline members stay at the bottom.", 0.8, 0.8, 0.8, true)
+      GameTooltip:Show()
+    end
+  end)
+  sortControl:SetScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
   control(display, "offline", "Show offline players", 140, function() db.showOffline = not db.showOffline end)
   control(display, "readability", "Row spacing", 172, function()
     db.readability = db.readability == "normal" and "readable" or "normal"
@@ -2522,7 +2563,7 @@ local function CreateOptionsUI()
     local result
     if not channel then
       result = "Join a party or raid to send a test."
-    elseif IsChatMessagingLocked(true) then
+    elseif IsChatMessagingLocked(false) then
       result = "Test blocked: the client restricts outgoing chat."
     elseif SendChatMessageSafe("[Raid Mana Forever] Test message - group chat is available.", channel) then
       result = "Test submitted to " .. channel .. "."
@@ -2579,10 +2620,6 @@ local function BackgroundUpdate(_, elapsed)
     cooldownRefreshElapsed = 0
     if next(innervateStateByDruid) then dirty = true end
   end
-  if optionsFrame and optionsFrame:IsShown() then
-    RefreshOptionsUI()
-  end
-
   if commElapsed >= COMM_INTERVAL then
     commElapsed = 0
     if IsInGroupNow() then
@@ -2610,6 +2647,7 @@ local function BackgroundUpdate(_, elapsed)
       BuildEntries()
     end
   end
+  if optionsFrame and optionsFrame:IsShown() then RefreshOptionsUI() end
 end
 
 local function CreateMainFrame()

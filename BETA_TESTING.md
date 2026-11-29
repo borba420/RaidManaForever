@@ -10,7 +10,9 @@ Record the exact client build with `/dump GetBuildInfo()` before each pass. The 
 - Test solo → party → raid → leave group; Hide when solo must suppress the window without changing your manual visibility preference. Hide it manually while grouped, change the roster, and confirm it stays hidden. Show it again and confirm current percentages appear immediately.
 - Include a mana user and a Warrior or Rogue; only mana users should appear.
 - Include two players with the same first name and different surnames; rows, overrides, alerts, and synchronization must remain distinct.
-- Enter ordinary combat and a dungeon encounter. Percentages should remain visible; the header should switch to `analysis restricted` whenever Blizzard makes group mana secret. No arithmetic/secret-value error is acceptable.
+- Enter ordinary combat and a dungeon encounter. If percentages are secret, confirm the header says `order paused (secret)` and the Mana order control explains the pause. If only raw totals are secret but percentages are readable, ordering should still work and the header says `totals restricted`. No arithmetic/secret-value error is acceptable.
+- With raw data readable, choose both Lowest first and Highest first and verify actual row order. Repeat when only percentages are readable, then confirm a paused preference resumes after restrictions end.
+- On a realm that restricts addon synchronization, test visible group announcements separately: Send test must still attempt visible chat, hidden sync stays blocked, and Auto explains its leader-only fallback. Confirm actual chat lockdown and rejected sends still stop/retry appropriately.
 - Confirm full restricted mana shows `100.0%` and half mana shows `50.0%`, never `1.0%` or `0.5%`.
 - Confirm the native minimap button appears without any library addons; left-click toggles the frame, right-click opens options, and dragging persists.
 - Confirm the AddOn Compartment entry opens the same options panel.

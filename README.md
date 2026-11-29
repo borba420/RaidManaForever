@@ -4,14 +4,15 @@ The separate [Blacklisted: Forever](https://github.com/borba420/BlacklistForever
 
 ![Raid Mana Forever logo](RaidManaForever.png)
 
-Raid Mana Forever is a lightweight party/raid mana overview for World of Warcraft: Forever. This beta port is based on RaidManaTBC v1.0.12 and targets interface `16001`. The last documented client check was beta build `1.60.1.70205`; the changes in `0.1.0-beta.5` still need an in-game pass on the current client.
+Raid Mana Forever is a lightweight party/raid mana overview for World of Warcraft: Forever. This beta port is based on RaidManaTBC v1.0.12 and targets interface `16001`. The last documented client check was beta build `1.60.1.70205`; the changes in `0.1.0-beta.6` still need an in-game pass on the current client.
 
 ## Forever compatibility
 
 Forever uses the modern addon API and its secret-value restrictions. Raid Mana Forever therefore has two display modes automatically:
 
 - When mana is readable, it preserves weighted/mean averages, low/high sorting, threshold colors, fast-drop markers, and healer alerts. Readiness averages include only living, connected mana users in the selected view. Visible dead and offline members show `DEAD` and `OFFLINE`; an empty view says no mana users or no healers were detected.
-- When Blizzard restricts mana analysis, it keeps roster order and sends each percentage directly to a protected UI text region. Averages, sorting, thresholds, drop detection, and automatic alerts pause until readable data returns.
+- If raw mana totals are secret but a numeric percentage is explicitly readable, that percentage can still drive ordering, healer thresholds, and manual drafts. Weighted averages remain unavailable without readable totals.
+- If any displayed percentage is secret, the list keeps roster order and passes secret percentages directly to the UI display sink. The header says **order paused (secret)** and the Mana order control says **Paused (secret)**. The saved order resumes when percentages become readable. No hidden percentage is compared or reconstructed.
 
 The addon uses `C_Spell`, `C_UnitAuras`, `C_ChatInfo`, full first-name/surname identities, chunked override synchronization, and Forever's six-minute Innervate cooldown. Druids below Innervate's learned level are not marked ready or suggested as casters. An unobserved cooldown is unknown rather than assumed ready. Observed cooldowns use wall-clock expiry so a machine restart cannot extend a saved uptime-based timer; unsafe legacy timer values become unknown. Cooldown markers refresh when their deadline expires.
 
@@ -28,6 +29,8 @@ Settings are grouped into Display, Healer Alerts, Roles, and Minimap. The alert-
 
 Automatic healer announcements require readable mana and client permission to send chat. During Forever restrictions, percentages can remain visible while automatic LOW/CRITICAL messages are unavailable.
 
+Visible group chat and hidden addon synchronization have separate checks. A restricted addon-communication policy does not by itself disable party/raid/instance announcements or the Send test button. Actual chat lockdown still pauses sending, and client rejections are caught. When hidden synchronization is restricted, Auto falls back to the group leader to avoid duplicate announcers; the main/settings status explains this. If the leader does not run the addon, use a manual message or arrange for the leader to install it.
+
 Use `/raidmana message` to prepare a group message manually. It opens ordinary chat with `/p`, `/raid`, or `/i` chosen for your current group; review the text and press Enter to send it yourself. When mana is secret, the draft uses a generic mana-check request and never invents percentages. Preparing the draft does not send a message and does not require you to be the automatic announcer.
 
 LOW alerts begin below 25% and reset after recovery to 30%; CRITICAL alerts begin below 10% and reset after recovery to 15%. Pending warnings for one healer coalesce so a rapid drop replaces LOW with CRITICAL. Messages remain spaced and are rechecked before delivery.
@@ -38,7 +41,7 @@ These are separate decisions:
 
 - **Healer detection** uses a valid assigned `HEALER` group role, unless the leader has explicitly overridden it. Priests, druids, paladins, and shamans are never assumed to be healers just because of their class. Missing, restricted, or unavailable group roles remain `AUTO:UNASSIGNED` and cannot trigger healer alerts. Use **Assign roles** when a manually formed group has no roles supplied by the client.
 - **Manual role assignments** take priority over the game's role and are labelled `MANUAL:HEALER`, `MANUAL:TANK`, or `MANUAL:DAMAGER`. Hover a role row to see its source. Clear an old override to return to the assigned group role, especially if someone changes jobs between groups.
-- **Auto single sender** chooses one connected addon user to announce about the detected healers. The announcer does not need to be a healer. A known addon-running leader is preferred, otherwise the full-name order determines the sender. It waits three seconds for peer discovery after connected-roster/leader changes and when chat restrictions end. Disconnected peers are excluded immediately, and outsiders cannot trigger role synchronization.
+- **Auto single sender** chooses one connected addon user to announce about the detected healers. The announcer does not need to be a healer. With working synchronization, a known addon-running leader is preferred, otherwise the full-name order determines the sender. It waits three seconds for peer discovery after connected-roster/leader changes and when chat restrictions end. Without synchronization it uses leader-only fallback. Disconnected peers are excluded immediately, and outsiders cannot trigger role synchronization.
 
 Healer eligibility is checked again immediately before an automatic message is sent. A role change to tank, DPS, or unassigned cancels a queued healer warning. All participating addon clients should use the same version; live multi-client timing and client restrictions still require testing.
 

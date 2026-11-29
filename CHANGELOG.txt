@@ -1,5 +1,12 @@
 Raid Mana Forever Changelog
 
+v0.1.0-beta.6
+- Separates visible party/raid/instance announcements from hidden addon-communication restrictions; a realm sync flag no longer causes an assumed visible-chat ban.
+- Keeps hidden addon messages blocked when their policy is restricted. Auto uses a leader-only fallback while peers cannot synchronize.
+- Uses explicitly readable UnitPowerPercent values for ordering, healer thresholds, and manual drafts when raw mana totals are unavailable.
+- Explains paused ordering in the main header and Mana order control when percentages remain secret. Saved preferences resume automatically when readable.
+- Adds rendered-order tests for low/high sorting and percentage-only data, plus visible-chat tests with hidden synchronization disabled.
+
 v0.1.0-beta.5
 - Automatic healer detection uses assigned group roles; healing-capable classes with NONE, unavailable, or restricted roles are no longer assumed to be healers.
 - Explicit manual HEALER/TANK/DAMAGER overrides remain authoritative and are labelled MANUAL in the Roles window, with source details in tooltips.
