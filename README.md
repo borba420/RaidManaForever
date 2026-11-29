@@ -66,6 +66,8 @@ Run `/raidmana` for the complete in-game command list. Common commands:
 
 ## Development checks
 
+CurseForge project ID: **1839975**. GitHub release tags build a Forever package and upload it to CurseForge when the `CF_API_KEY` Actions secret is set in the `borba420/RaidManaForever` repository. Repository secrets are separate from the Blacklisted: Forever repository. Never commit upload tokens to source files.
+
 The smoke test runs the addon against a mocked Forever API, including surname collisions, restricted values, alert thresholds, queue coalescing, visibility/status refreshes, Innervate state, group chat drafts, role synchronization, and 255-byte addon-message limits:
 
 ```powershell

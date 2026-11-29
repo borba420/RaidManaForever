@@ -42,7 +42,10 @@ jobs:
           printf '%s\n' "$test_output"
           grep -qx 'RaidManaForever smoke tests passed' <<< "$test_output"
 
-      - name: Package beta and publish GitHub release
+      - name: Package beta and publish releases
         uses: BigWigsMods/packager@v2
+        with:
+          args: -g forever -p ${{ vars.CURSEFORGE_PROJECT_ID || '1839975' }}
         env:
           GITHUB_OAUTH: ${{ secrets.GITHUB_TOKEN }}
+          CF_API_KEY: ${{ secrets.CF_API_KEY }}

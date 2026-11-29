@@ -69,7 +69,8 @@ local DEFAULTS = {
 }
 
 local LATEST_CHANGELOG = {
-  "v0.1.0-beta.6",
+  "v0.1.0-beta.7",
+  "- Connected release metadata to CurseForge project 1839975.",
   "- Visible group chat no longer pauses just because addon synchronization is restricted.",
   "- Auto uses leader-only fallback when peer synchronization is unavailable.",
   "- Mana ordering can use readable percentages even when raw totals are secret.",

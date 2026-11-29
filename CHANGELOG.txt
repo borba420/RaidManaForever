@@ -1,5 +1,10 @@
 Raid Mana Forever Changelog
 
+v0.1.0-beta.7
+- Connects Raid Mana Forever to CurseForge project 1839975 in addon metadata and the release workflow.
+- Tagged releases upload to CurseForge when the CF_API_KEY repository secret is configured.
+- Gameplay behavior is unchanged from beta.6.
+
 v0.1.0-beta.6
 - Separates visible party/raid/instance announcements from hidden addon-communication restrictions; a realm sync flag no longer causes an assumed visible-chat ban.
 - Keeps hidden addon messages blocked when their policy is restricted. Auto uses a leader-only fallback while peers cannot synchronize.
