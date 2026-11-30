@@ -41,6 +41,7 @@ local MANA_CLASSES = {
   SHAMAN = true,
   WARLOCK = true,
 }
+local ROLE_ORDER = { HEALER = 1, DAMAGER = 2, TANK = 3 }
 
 local DEFAULTS = {
   visible = true,
@@ -52,7 +53,7 @@ local DEFAULTS = {
   y = 0,
   view = "all",
   mode = "weighted",
-  sort = "low",
+  sort = "roles",
   showOffline = false,
   minimapAngle = 225,
   minimap = {
@@ -69,12 +70,12 @@ local DEFAULTS = {
 }
 
 local LATEST_CHANGELOG = {
-  "v0.1.0-beta.7",
-  "- Connected release metadata to CurseForge project 1839975.",
-  "- Visible group chat no longer pauses just because addon synchronization is restricted.",
-  "- Auto uses leader-only fallback when peer synchronization is unavailable.",
-  "- Mana ordering can use readable percentages even when raw totals are secret.",
-  "- Secret percentages clearly pause ordering; the chosen order resumes when readable.",
+  "v0.1.0-beta.8",
+  "- Default order: healers, DPS, tanks, then unassigned; class and name A-Z.",
+  "- Role/class/name sorting stays active while mana is secret.",
+  "- Auto prefers an addon-running leader, then the first addon user alphabetically.",
+  "- Visible mana refreshes every 0.2 seconds, with client-evaluated urgency colors.",
+  "- Removes duplicate aura scans, discarded alert text, and unchanged settings writes.",
 }
 
 local db
@@ -128,6 +129,8 @@ local roleEditNote
 local manaSortRestricted = false
 local alertElectionSignature
 local alertElectionReadyAt = 0
+local lastAutoAnnouncer
+local lastAutoRoster
 
 local function IsAccessibleValue(value)
   if not canaccessvalue then
@@ -230,6 +233,31 @@ end
 
 local MANA_PERCENT_CURVE = CreateManaPercentCurve()
 
+-- The client evaluates this curve; Lua never compares its secret result.
+local function CreateManaColorCurve()
+  if not (C_CurveUtil and C_CurveUtil.CreateColorCurve and CreateColor
+    and Enum and Enum.LuaCurveType and Enum.LuaCurveType.Step) then return nil end
+  local curve = C_CurveUtil.CreateColorCurve()
+  curve:SetType(Enum.LuaCurveType.Step)
+  curve:AddPoint(0, CreateColor(1, 0.2, 0.2, 1))
+  curve:AddPoint(0.10, CreateColor(1, 0.55, 0.1, 1))
+  curve:AddPoint(0.25, CreateColor(1, 1, 0.2, 1))
+  curve:AddPoint(0.70, CreateColor(0.2, 1, 0.2, 1))
+  return curve
+end
+local MANA_COLOR_CURVE = CreateManaColorCurve()
+
+local function ApplySecretManaColor(fontString, unit)
+  fontString:SetTextColor(0.35, 0.75, 1.0, 1.0)
+  if not MANA_COLOR_CURVE or not UnitPowerPercent then return end
+  -- Some beta builds do not support color curves for power yet. Keep the
+  -- percentage usable on those builds, with the existing neutral fallback.
+  pcall(function()
+    local color = UnitPowerPercent(unit, Enum.PowerType.Mana, false, MANA_COLOR_CURVE)
+    fontString:SetTextColor(color:GetRGBA())
+  end)
+end
+
 local INNERVATE_NAME, INNERVATE_ICON = GetSpellInfoCompat(INNERVATE_SPELL_ID)
 INNERVATE_NAME = INNERVATE_NAME or "Innervate"
 INNERVATE_ICON = INNERVATE_ICON or "Interface\\Icons\\Spell_Nature_Lightning"
@@ -330,52 +358,27 @@ local function GetHelpfulAura(unit, index)
   return nil, nil, false
 end
 
-local function HasInnervate(unit)
+local function GetDruidAuras(unit)
+  local inShapeshift, manaHidden, hasInnervate = false, false, false
   for i = 1, 40 do
     local name, spellId, restricted = GetHelpfulAura(unit, i)
     if restricted then
-      return false, false
+      return inShapeshift, manaHidden, hasInnervate, false
     end
     if not name and not spellId then
       break
     end
     if spellId == INNERVATE_SPELL_ID or name == INNERVATE_NAME then
-      return true, true
+      hasInnervate = true
+    end
+    if (spellId and DRUID_NONCAST_FORM_SPELL_SET[spellId]) or (name and DRUID_NONCAST_FORM_NAMES[name]) then
+      inShapeshift = true
+    end
+    if (spellId and DRUID_MANA_HIDDEN_FORM_SPELL_SET[spellId]) or (name and DRUID_MANA_HIDDEN_FORM_NAMES[name]) then
+      manaHidden = true
     end
   end
-  return false, true
-end
-
-local function IsDruidInShapeshiftForm(unit, formSpellSet, formNames)
-  if not UnitClass then
-    return false, false
-  end
-
-  local _, classFile = UnitClass(unit)
-  if not IsAccessibleValue(classFile) then
-    return false, false
-  end
-  if classFile ~= "DRUID" then
-    return false, true
-  end
-
-  local spellCheck = formSpellSet or DRUID_NONCAST_FORM_SPELL_SET
-  local nameCheck = formNames or DRUID_NONCAST_FORM_NAMES
-
-  for i = 1, 40 do
-    local buffName, spellId, restricted = GetHelpfulAura(unit, i)
-    if restricted then
-      return false, false
-    end
-    if not buffName and not spellId then
-      break
-    end
-    if (spellId and spellCheck[spellId]) or (buffName and nameCheck[buffName]) then
-      return true, true
-    end
-  end
-
-  return false, true
+  return inShapeshift, manaHidden, hasInnervate, true
 end
 
 local function SyncMinimapSettings()
@@ -542,23 +545,6 @@ local function GetOverrideRoleByName(name)
   return nil
 end
 
-local GetAutomaticRole
-
-local function IsHealerUnit(unit, classFile, name)
-  local overridden = GetOverrideRoleByName(name)
-  if overridden == "HEALER" then
-    return true
-  end
-  if overridden == "TANK" or overridden == "DAMAGER" then
-    return false
-  end
-
-  if GetAutomaticRole then
-    return GetAutomaticRole(unit) == "HEALER"
-  end
-  return false
-end
-
 local function GetRoleIcon(role)
   if role == "TANK" then
     return "|TInterface\\LFGFrame\\UI-LFG-ICON-PORTRAITROLES:12:12:0:0:64:64:0:19:22:41|t"
@@ -576,7 +562,7 @@ local function IsValidRole(role)
   return role == "TANK" or role == "HEALER" or role == "DAMAGER"
 end
 
-GetAutomaticRole = function(unit)
+local function GetAutomaticRole(unit)
   if UnitGroupRolesAssigned then
     local ok, assignedRole = pcall(UnitGroupRolesAssigned, unit)
     if ok and IsAccessibleValue(assignedRole) and IsValidRole(assignedRole) then
@@ -585,6 +571,10 @@ GetAutomaticRole = function(unit)
   end
   -- A healing-capable class does not establish the player's current role.
   return "NONE"
+end
+
+local function GetDisplayRole(unit, name)
+  return GetOverrideRoleByName(name) or GetAutomaticRole(unit)
 end
 
 local function GetReadabilitySettings()
@@ -919,10 +909,6 @@ local function BroadcastOverrideClear()
   QueueAddonMessage("OVR_CLR", "delta")
 end
 
-local function ApplyAutoGroupVisibility()
-  ApplyFrameSettings()
-end
-
 local function GetTriagePrefix(entry)
   if entry.isDead or entry.isOffline then
     return ""
@@ -1002,11 +988,7 @@ local function GetInnervateStatusText(unit, name, now)
     return ""
   end
 
-  local hasInnervate, auraReadable = HasInnervate(unit)
-  if not auraReadable then
-    return ""
-  end
-  if hasInnervate then
+  if state.hasInnervate then
     return string.format("|T%s:14:14:0:0:64:64|t", INNERVATE_ICON)
   end
 
@@ -1050,7 +1032,7 @@ local function RefreshGroupDruids()
           end
           local expiresAt = saved and saved.expiresAt
           local connected = GetUnitFlag(UnitIsConnected, unit, false)
-          local inShapeshift, auraReadable = IsDruidInShapeshiftForm(unit)
+          local inShapeshift, manaHidden, hasInnervate, auraReadable = GetDruidAuras(unit)
           if not connected or not auraReadable then observedInnervateCooldowns[key] = nil end
           local cooldownKnown = false
           if wallNow and type(expiresAt) == "number" then
@@ -1077,6 +1059,8 @@ local function RefreshGroupDruids()
             isDead = GetUnitFlag(UnitIsDeadOrGhost, unit, true),
             connected = connected,
             inShapeshift = inShapeshift,
+            manaHidden = manaHidden,
+            hasInnervate = hasInnervate,
             auraReadable = auraReadable,
             knowsInnervate = knowsInnervate,
             cooldownKnown = cooldownKnown,
@@ -1110,31 +1094,14 @@ local function GetReadyInnervateCaster(excludedKey)
   local now = GetTime and GetTime() or 0
   local casterExcludedKey = excludedKey or GetPlayerKey()
 
-  local ready = {}
+  local ready
   for _, data in pairs(innervateStateByDruid) do
-    if IsUsableInnervateCaster(data, casterExcludedKey, now) then
-      ready[#ready + 1] = data.name
+    if IsUsableInnervateCaster(data, casterExcludedKey, now)
+      and (not ready or data.name < ready) then
+      ready = data.name
     end
   end
-
-  if #ready == 0 then
-    return nil
-  end
-
-  table.sort(ready)
-  return ready[1]
-end
-
-local function GroupHasUsableDruid(excludedKey)
-  -- Keep this in sync with current group state.
-  RefreshGroupDruids()
-  local casterExcludedKey = excludedKey or GetPlayerKey()
-  for _, data in pairs(innervateStateByDruid) do
-    if IsUsableInnervateCaster(data, casterExcludedKey, GetTime and GetTime() or 0) then
-      return true
-    end
-  end
-  return false
+  return ready
 end
 
 local function RecordInnervateCast(sourceName)
@@ -1177,10 +1144,6 @@ local function RecordInnervateCast(sourceName)
   end
 end
 
-local function GetAlertChatChannel()
-  return GetGroupChannel()
-end
-
 local function SendChatMessageSafe(msg, channel)
   if not msg or not channel or IsChatMessagingLocked(false) then
     return false
@@ -1201,12 +1164,19 @@ end
 local IsAlertSender
 local BuildHealerAlertMessage
 
-local function QueueHealerAlert(msg, cooldownKey, nameKey, stage)
+local function QueueHealerAlert(nameKey, stage)
+  if not db.healerAlerts then return end
+  local now = GetTime and GetTime() or 0
+  local cooldownKey = nameKey .. ":" .. tostring(stage)
+  local lastSent = healerAlertLastSentByKey[cooldownKey]
+  if lastSent and (now - lastSent) < ALERT_COOLDOWN then return end
+  if not IsAlertSender() or not GetGroupChannel() then return end
+
   for _, queued in ipairs(healerAlertQueue) do
     if queued.nameKey == nameKey then
       if queued.stage ~= stage then
-        queued.message, queued.cooldownKey, queued.stage = msg, cooldownKey, stage
-        queued.queuedAt = GetTime and GetTime() or 0
+        queued.cooldownKey, queued.stage = cooldownKey, stage
+        queued.queuedAt = now
       end
       return
     end
@@ -1215,11 +1185,10 @@ local function QueueHealerAlert(msg, cooldownKey, nameKey, stage)
     table.remove(healerAlertQueue, 1)
   end
   healerAlertQueue[#healerAlertQueue + 1] = {
-    message = msg,
     cooldownKey = cooldownKey,
     nameKey = nameKey,
     stage = stage,
-    queuedAt = GetTime and GetTime() or 0,
+    queuedAt = now,
   }
 end
 
@@ -1246,14 +1215,12 @@ local function ProcessHealerAlertQueue(elapsed)
   end
 
   local targetUnit
-  local targetClass
   AddGroupUnits()
   for _, unit in ipairs(units) do
     if UnitExistsSafe(unit) and NormalizeName(GetUnitDisplayName(unit)) == queued.nameKey then
       local _, classFile = UnitClass(unit)
       if IsAccessibleValue(classFile) then
         targetUnit = unit
-        targetClass = classFile
       end
       break
     end
@@ -1262,7 +1229,7 @@ local function ProcessHealerAlertQueue(elapsed)
   if not targetUnit
     or not GetUnitFlag(UnitIsConnected, targetUnit, false)
     or GetUnitFlag(UnitIsDeadOrGhost, targetUnit, true)
-    or not IsHealerUnit(targetUnit, targetClass, GetUnitDisplayName(targetUnit))
+    or GetDisplayRole(targetUnit, GetUnitDisplayName(targetUnit)) ~= "HEALER"
     or not IsAlertSender()
   then
     table.remove(healerAlertQueue, 1)
@@ -1293,7 +1260,7 @@ local function ProcessHealerAlertQueue(elapsed)
     table.remove(healerAlertQueue, 1)
     return
   end
-  local currentChannel = GetAlertChatChannel()
+  local currentChannel = GetGroupChannel()
   local message = BuildHealerAlertMessage(GetUnitDisplayName(targetUnit), queued.nameKey, currentPct, queued.stage)
   if currentChannel and message and SendChatMessageSafe(message, currentChannel) then
     healerAlertLastSentByKey[queued.cooldownKey] = now
@@ -1310,35 +1277,49 @@ IsAlertSender = function()
     alertElectionSignature = nil
     return false
   end
-  if AreAddonCommsRestricted() then
-    -- Visible chat may work while hidden peer pings do not. Without peer
-    -- discovery, leader-only fallback avoids every installed client announcing.
-    alertElectionSignature = nil
-    return IsPlayerGroupLeader()
-  end
-
   local playerKey = GetPlayerKey()
   if not playerKey then
     return false
   end
 
   local now = GetTime and GetTime() or 0
-  local groupSet = BuildGroupMemberKeySet()
-  -- Offline members cannot announce, even while their last ping is fresh.
+  local groupSet = {}
+  local leaderKey, leaderFound
+  AddGroupUnits()
   for _, unit in ipairs(units) do
-    if UnitExistsSafe(unit) and not GetUnitFlag(UnitIsConnected, unit, false) then
+    if UnitExistsSafe(unit) then
       local key = NormalizeName(GetUnitDisplayName(unit))
-      if key then groupSet[key] = nil end
+      if key then
+        -- An offline token excludes the identity even if another token has
+        -- the same name, matching the previous connected-roster filtering.
+        if not GetUnitFlag(UnitIsConnected, unit, false) then
+          groupSet[key] = false
+        elseif groupSet[key] == nil then
+          groupSet[key] = true
+        end
+      end
+      if not leaderFound and GetUnitFlag(UnitIsGroupLeader, unit, false) then
+        leaderKey, leaderFound = key, true
+      end
     end
+  end
+  local roster = {}
+  for nameKey, connected in pairs(groupSet) do
+    if connected then roster[#roster + 1] = nameKey end
+  end
+  table.sort(roster)
+  local signature = table.concat(roster, ";") .. ":" .. (leaderKey or "")
+  if AreAddonCommsRestricted() then
+    -- Keep the agreed sender only while the connected roster/leader is the
+    -- same. A new election needs discovery; leadership alone proves nothing.
+    alertElectionSignature = nil
+    if signature ~= lastAutoRoster then
+      lastAutoAnnouncer, lastAutoRoster = nil, nil
+    end
+    return lastAutoAnnouncer ~= nil and playerKey == lastAutoAnnouncer
   end
   PruneAddonPeers(groupSet, now)
   addonPeersByName[playerKey] = now
-
-  local leaderKey = GetGroupLeaderKey()
-  local roster = {}
-  for nameKey in pairs(groupSet) do roster[#roster + 1] = nameKey end
-  table.sort(roster)
-  local signature = table.concat(roster, ";") .. ":" .. (leaderKey or "")
   if signature ~= alertElectionSignature then
     alertElectionSignature = signature
     alertElectionReadyAt = now + 3
@@ -1347,6 +1328,7 @@ IsAlertSender = function()
   -- Let initial group pings arrive before every client elects itself.
   if now < alertElectionReadyAt then return false end
   if leaderKey and groupSet[leaderKey] and addonPeersByName[leaderKey] then
+    lastAutoAnnouncer, lastAutoRoster = leaderKey, signature
     return playerKey == leaderKey
   end
 
@@ -1359,6 +1341,7 @@ IsAlertSender = function()
     end
   end
 
+  lastAutoAnnouncer, lastAutoRoster = chosen, signature
   return chosen == playerKey
 end
 
@@ -1386,14 +1369,9 @@ end
 BuildHealerAlertMessage = function(name, nameKey, pct, stage)
   local msg
   if stage == 3 then
-    local hasDruid = GroupHasUsableDruid(nameKey)
-    if hasDruid then
-      local caster = GetReadyInnervateCaster(nameKey)
-      if caster then
-        msg = string.format("%s mana CRITICAL (%.1f%%) - Innervate now %s", name, pct, caster)
-      else
-        msg = string.format("%s mana CRITICAL (%.1f%%).", name, pct)
-      end
+    local caster = GetReadyInnervateCaster(nameKey)
+    if caster then
+      msg = string.format("%s mana CRITICAL (%.1f%%) - Innervate now %s", name, pct, caster)
     else
       msg = string.format("%s mana CRITICAL (%.1f%%).", name, pct)
     end
@@ -1403,31 +1381,6 @@ BuildHealerAlertMessage = function(name, nameKey, pct, stage)
     return nil
   end
   return msg
-end
-
-local function SendHealerManaAlert(name, nameKey, pct, stage)
-  if not db.healerAlerts then
-    return
-  end
-
-  local now = GetTime and GetTime() or 0
-  local cooldownKey = (nameKey or name) .. ":" .. tostring(stage)
-  local lastSent = healerAlertLastSentByKey[cooldownKey]
-  if lastSent and (now - lastSent) < ALERT_COOLDOWN then
-    return
-  end
-
-  if not IsAlertSender() or not GetAlertChatChannel() then
-    return
-  end
-
-  local msg = BuildHealerAlertMessage(name, nameKey, pct, stage)
-  if not msg then return end
-
-  local alertNameKey = nameKey or NormalizeName(name)
-  if alertNameKey then
-    QueueHealerAlert(msg, cooldownKey, alertNameKey, stage)
-  end
 end
 
 AddGroupUnits = function()
@@ -1464,14 +1417,6 @@ local function UnitUsesMana(unit, classFile)
   return IsManaClass(classFile)
 end
 
-local function GetDisplayRole(unit, classFile, name)
-  local overriddenRole = GetOverrideRoleByName(name)
-  if overriddenRole then
-    return overriddenRole
-  end
-  return GetAutomaticRole(unit)
-end
-
 local function EvaluateHealerAlerts()
   healerAlertReadableCount = 0
   healerAlertRestrictedCount = 0
@@ -1488,7 +1433,7 @@ local function EvaluateHealerAlerts()
         local eligible = GetUnitFlag(UnitIsConnected, unit, false)
           and not GetUnitFlag(UnitIsDeadOrGhost, unit, true)
           and UnitUsesMana(unit, classFile)
-          and IsHealerUnit(unit, classFile, name)
+          and GetDisplayRole(unit, name) == "HEALER"
         if eligible then
           local currentMana = UnitPower(unit, manaType)
           local maxMana = UnitPowerMax(unit, manaType)
@@ -1508,7 +1453,7 @@ local function EvaluateHealerAlerts()
             end
             healerAlertStageByName[key] = stage
             if db.healerAlerts and stage >= 2 and stage > sentStage and IsInGroupNow() then
-              SendHealerManaAlert(name, key, pct, stage)
+              QueueHealerAlert(key, stage)
             end
           end
         else
@@ -1556,7 +1501,7 @@ local function BuildEntries()
         entries[#entries + 1] = {
           name = "Restricted " .. unit,
           classFile = nil,
-          role = "DAMAGER",
+          role = "NONE",
           restricted = true,
           hasSecretPct = false,
           innervateStatus = "",
@@ -1564,12 +1509,12 @@ local function BuildEntries()
           index = #entries + 1,
         }
       elseif connected ~= false or db.showOffline then
-        local hiddenDruidForm = classFile == "DRUID"
-          and IsDruidInShapeshiftForm(unit, DRUID_MANA_HIDDEN_FORM_SPELL_SET, DRUID_MANA_HIDDEN_FORM_NAMES)
-        local matchesView = db.view ~= "healers" or IsHealerUnit(unit, classFile, name)
+        local druidState = classFile == "DRUID" and innervateStateByDruid[NormalizeName(name)]
+        local hiddenDruidForm = druidState and druidState.manaHidden
+        local role = GetDisplayRole(unit, name)
+        local matchesView = db.view ~= "healers" or role == "HEALER"
 
         if not hiddenDruidForm and matchesView and UnitUsesMana(unit, classFile) then
-          local role = GetDisplayRole(unit, classFile, name)
           local nameKey = NormalizeName(name) or name
           local isDead = GetUnitFlag(UnitIsDeadOrGhost, unit, false)
           local maxMana = UnitPowerMax(unit, manaType)
@@ -1596,6 +1541,7 @@ local function BuildEntries()
               restricted = pct == nil,
               pct = pct,
               secretPct = powerPct,
+              unit = unit,
               hasSecretPct = hasSecretPct,
               innervateStatus = "",
               isDead = false,
@@ -1633,8 +1579,16 @@ local function BuildEntries()
     end
   end
 
-  if not manaSortRestricted then
+  local roleOrder = db.sort == "roles" or manaSortRestricted
     table.sort(entries, function(a, b)
+      if roleOrder then
+        local aRole, bRole = ROLE_ORDER[a.role] or 4, ROLE_ORDER[b.role] or 4
+        if aRole ~= bRole then return aRole < bRole end
+        local aClass, bClass = a.classFile or "~", b.classFile or "~"
+        if aClass ~= bClass then return aClass < bClass end
+        if a.name ~= b.name then return a.name < b.name end
+        return a.index < b.index
+      end
       local aInactive = a.isDead or a.isOffline or false
       local bInactive = b.isDead or b.isOffline or false
       if aInactive ~= bInactive then
@@ -1651,7 +1605,6 @@ local function BuildEntries()
       end
       return a.pct < b.pct
     end)
-  end
 
   local avg = 0
   if db.mode == "mean" then
@@ -1671,7 +1624,7 @@ local function Render()
   local avg, count, restrictedCount = BuildEntries()
   local viewLabel = (db.view == "healers") and "Healers" or "All"
   if restrictedCount > 0 then
-    headerText:SetText(string.format(manaSortRestricted and "Mana (%s): order paused (secret)" or "Mana (%s): totals restricted", viewLabel))
+    headerText:SetText(string.format(manaSortRestricted and "Mana (%s): roles/classes (secret)" or "Mana (%s): totals restricted", viewLabel))
   elseif #entries == 0 then
     headerText:SetText(db.view == "healers" and "No healers detected" or "No mana users")
   elseif count == 0 then
@@ -1728,6 +1681,7 @@ local function Render()
     if e.restricted then
       valuePool[i]:SetTextColor(0.35, 0.75, 1.0, 1.0)
       if e.hasSecretPct then
+        ApplySecretManaColor(valuePool[i], e.unit)
         valuePool[i]:SetFormattedText("%.1f%%", e.secretPct)
       else
         valuePool[i]:SetText("RESTRICTED")
@@ -1772,7 +1726,7 @@ local function PrintHelp()
   Msg("/raidmana reset")
   Msg("/raidmana view all | healers")
   Msg("/raidmana mode weighted | mean")
-  Msg("/raidmana sort low | high")
+  Msg("/raidmana sort roles | low | high")
   Msg("/raidmana offline on | off")
   Msg("/raidmana alerts on | off")
   Msg("/raidmana innervate on | off")
@@ -1822,7 +1776,8 @@ local function GetHealerAlertStatus()
   end
   if not IsAlertSender() then
     if db.alertSenderMode == "auto" and AreAddonCommsRestricted() then
-      return "Addon sync restricted: Auto uses leader-only fallback. Group chat may still work."
+      return lastAutoAnnouncer and "Addon sync restricted: another agreed addon user is announcing."
+        or "Addon sync restricted: Auto is waiting to discover addon users."
     end
     if db.alertSenderMode == "auto" and (GetTime and GetTime() or 0) < alertElectionReadyAt then
       return "Discovering the group announcer (3 seconds)."
@@ -1841,7 +1796,7 @@ local function GetHealerAlertStatus()
     return lastChatError
   end
   if AreAddonCommsRestricted() then
-    return "Ready for group chat; addon synchronization is restricted. Auto uses leader-only fallback."
+    return "Ready for group chat; addon synchronization is restricted. Auto keeps the agreed announcer."
   end
   return string.format("Ready: watching %d healer(s). %d message(s) queued.", healerAlertReadableCount, #healerAlertQueue)
 end
@@ -1854,7 +1809,8 @@ local function RefreshMainAlertStatus()
   elseif IsChatMessagingLocked(false) then status, r, g, b = "Chat restricted (manual available)", 1, 0.7, 0.3
   elseif healerAlertRestrictedCount > 0 then status, r, g, b = "Mana restricted", 0.35, 0.75, 1
   elseif not IsAlertSender() then
-    status = db.alertSenderMode == "auto" and AreAddonCommsRestricted() and "Leader announces (sync restricted)"
+    status = db.alertSenderMode == "auto" and AreAddonCommsRestricted()
+      and (lastAutoAnnouncer and "Another announcer (sync restricted)" or "Auto waiting (sync restricted)")
       or db.alertSenderMode == "auto" and ((GetTime and GetTime() or 0) < alertElectionReadyAt
       and "Discovering announcer..." or "Another announcer active") or "Leader announces"
   elseif healerAlertReadableCount == 0 then status = "No healers detected"
@@ -1865,7 +1821,7 @@ local function RefreshMainAlertStatus()
 end
 
 local function PrepareGroupManaMessage()
-  local channel = GetAlertChatChannel()
+  local channel = GetGroupChannel()
   if not channel then Msg("Join a party or raid to prepare a mana message."); return false end
   local list, restricted = {}, false
   AddGroupUnits()
@@ -1874,7 +1830,7 @@ local function PrepareGroupManaMessage()
     if UnitExistsSafe(unit) then
       local name = GetUnitDisplayName(unit)
       local _, classFile = UnitClass(unit)
-      if name and IsAccessibleValue(classFile) and IsHealerUnit(unit, classFile, name)
+      if name and IsAccessibleValue(classFile) and GetDisplayRole(unit, name) == "HEALER"
         and GetUnitFlag(UnitIsConnected, unit, false) and not GetUnitFlag(UnitIsDeadOrGhost, unit, true)
         and UnitUsesMana(unit, classFile) then
         local current, maximum = UnitPower(unit, manaType), UnitPowerMax(unit, manaType)
@@ -1907,53 +1863,33 @@ local function PrepareGroupManaMessage()
   return true
 end
 
+local function SetOptionText(control, text)
+  if control and control.rmfLastText ~= text then
+    control:SetText(text)
+    control.rmfLastText = text
+  end
+end
+
 local function RefreshOptionsUI()
   if not optionsFrame then
     return
   end
 
-  if optionsButtons.view then
-    optionsButtons.view:SetText(db.view == "healers" and "Healers" or "All mana users")
-  end
-  if optionsButtons.mode then
-    optionsButtons.mode:SetText(db.mode == "mean" and "Mean" or "Weighted")
-  end
-  if optionsButtons.sort then
-    optionsButtons.sort:SetText(manaSortRestricted and "Paused (secret)" or db.sort == "high" and "Highest first" or "Lowest first")
-    optionsButtons.sort:SetEnabled(not manaSortRestricted)
-  end
-  if optionsButtons.offline then
-    optionsButtons.offline:SetText(db.showOffline and "On" or "Off")
-  end
-  if optionsButtons.alerts then
-    optionsButtons.alerts:SetText(db.healerAlerts and "On" or "Off")
-  end
-  if optionsButtons.innervateMarkers then
-    optionsButtons.innervateMarkers:SetText(db.showInnervateMarkers and "On" or "Off")
-  end
-  if optionsButtons.sender then
-    optionsButtons.sender:SetText(db.alertSenderMode == "auto" and "Auto single sender" or "Leader only")
-  end
-  if optionsButtons.autogroup then
-    optionsButtons.autogroup:SetText(db.autoGroupVisibility and "On" or "Off")
-  end
-  if optionsButtons.readability then
-    optionsButtons.readability:SetText(db.readability == "readable" and "Roomy" or "Compact")
-  end
-  if optionsButtons.lock then
-    optionsButtons.lock:SetText(db.locked and "Locked" or "Unlocked")
-  end
-  if optionsButtons.visible then
-    optionsButtons.visible:SetText(not db.visible and "Hidden" or (db.autoGroupVisibility and not IsInGroupNow()) and "Hidden (solo)" or "Shown")
-  end
-  if optionsButtons.scale then optionsButtons.scale:SetText(string.format("%.0f%%", (db.scale or 1) * 100)) end
-  if optionsButtons.width then optionsButtons.width:SetText(tostring(db.width or 300) .. " px") end
-  if optionsButtons.minimap then
-    optionsButtons.minimap:SetText(db.minimap.hide and "Hidden" or "Visible")
-  end
-  if optionsStatusText then
-    optionsStatusText:SetText(GetHealerAlertStatus())
-  end
+  SetOptionText(optionsButtons.view, db.view == "healers" and "Healers" or "All mana users")
+  SetOptionText(optionsButtons.mode, db.mode == "mean" and "Mean" or "Weighted")
+  SetOptionText(optionsButtons.sort, (db.sort == "roles" or manaSortRestricted) and "Role / Class / A-Z" or db.sort == "high" and "Highest first" or "Lowest first")
+  SetOptionText(optionsButtons.offline, db.showOffline and "On" or "Off")
+  SetOptionText(optionsButtons.alerts, db.healerAlerts and "On" or "Off")
+  SetOptionText(optionsButtons.innervateMarkers, db.showInnervateMarkers and "On" or "Off")
+  SetOptionText(optionsButtons.sender, db.alertSenderMode == "auto" and "Auto single sender" or "Leader only")
+  SetOptionText(optionsButtons.autogroup, db.autoGroupVisibility and "On" or "Off")
+  SetOptionText(optionsButtons.readability, db.readability == "readable" and "Roomy" or "Compact")
+  SetOptionText(optionsButtons.lock, db.locked and "Locked" or "Unlocked")
+  SetOptionText(optionsButtons.visible, not db.visible and "Hidden" or (db.autoGroupVisibility and not IsInGroupNow()) and "Hidden (solo)" or "Shown")
+  SetOptionText(optionsButtons.scale, string.format("%.0f%%", (db.scale or 1) * 100))
+  SetOptionText(optionsButtons.width, tostring(db.width or 300) .. " px")
+  SetOptionText(optionsButtons.minimap, db.minimap.hide and "Hidden" or "Visible")
+  SetOptionText(optionsStatusText, GetHealerAlertStatus())
 end
 
 local function ToggleOptionsUI()
@@ -1964,7 +1900,6 @@ local function ToggleOptionsUI()
   if optionsFrame:IsShown() then
     optionsFrame:Hide()
   else
-    RefreshOptionsUI()
     optionsFrame:Show()
   end
 end
@@ -2008,6 +1943,7 @@ local function RefreshRoleOverrideUI()
   local pageCount = math.max(1, math.ceil(#list / ROLE_ROWS_PER_PAGE))
   rolePage = math.max(1, math.min(rolePage, pageCount))
   local pageStart = ((rolePage - 1) * ROLE_ROWS_PER_PAGE) + 1
+  local canManage = CanManageOverrides()
 
   for i = 1, #roleRows do
     local row = roleRows[i]
@@ -2021,7 +1957,7 @@ local function RefreshRoleOverrideUI()
         or item.automaticRole == "NONE" and "No readable assigned role. Ask the leader to assign one."
         or ("Assigned group role: " .. item.automaticRole)
       row:SetText(string.format("%s [%s]", item.name, roleText))
-      row:SetEnabled(CanManageOverrides())
+      row:SetEnabled(canManage)
       row:Show()
     else
       row.name = nil
@@ -2040,7 +1976,7 @@ local function RefreshRoleOverrideUI()
     roleNextButton:SetEnabled(rolePage < pageCount)
   end
   if roleEditNote then
-    roleEditNote:SetText(CanManageOverrides() and "Click to cycle: Auto / Heal / Tank / DPS" or "View only - group leader assigns roles")
+    roleEditNote:SetText(canManage and "Click to cycle: Auto / Heal / Tank / DPS" or "View only - group leader assigns roles")
   end
 end
 
@@ -2218,12 +2154,12 @@ local function HandleSlash(msg)
   end
 
   if cmd == "sort" then
-    if rest == "low" or rest == "high" then
+    if rest == "roles" or rest == "low" or rest == "high" then
       db.sort = rest
       MarkDirty()
-      Msg(manaSortRestricted and ("Sort preference saved: " .. rest .. ". Sorting resumes when percentages are readable.") or ("Sort set to " .. rest .. "."))
+      Msg(manaSortRestricted and rest ~= "roles" and ("Sort preference saved: " .. rest .. ". Using role/class/name order while mana is secret.") or ("Sort set to " .. rest .. "."))
     else
-      Msg("Usage: /raidmana sort low | high")
+      Msg("Usage: /raidmana sort roles | low | high")
     end
     return
   end
@@ -2288,7 +2224,6 @@ local function HandleSlash(msg)
   if cmd == "autogroup" then
     if rest == "on" then
       db.autoGroupVisibility = true
-      ApplyAutoGroupVisibility()
       ApplyFrameSettings()
       Msg("Auto group visibility enabled.")
     elseif rest == "off" then
@@ -2511,17 +2446,16 @@ local function CreateOptionsUI()
   control(display, "mode", "Average calculation", 76, function()
     db.mode = db.mode == "weighted" and "mean" or "weighted"
   end)
-  local sortControl = control(display, "sort", "Mana order", 108, function()
-    db.sort = db.sort == "low" and "high" or "low"
+  local sortControl = control(display, "sort", "Player order", 108, function()
+    db.sort = db.sort == "roles" and "low" or db.sort == "low" and "high" or "roles"
   end)
+  sortControl:SetEnabled(true)
   if sortControl.SetMotionScriptsWhileDisabled then sortControl:SetMotionScriptsWhileDisabled(true) end
   sortControl:SetScript("OnEnter", function(self)
     if GameTooltip then
       GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-      GameTooltip:AddLine("Mana order", 1, 1, 1)
-      GameTooltip:AddLine(manaSortRestricted
-        and "Percentages are secret. Roster order is shown; your saved mana order resumes when readable."
-        or "Sort living mana users by readable percentage. Dead and offline members stay at the bottom.", 0.8, 0.8, 0.8, true)
+      GameTooltip:AddLine("Player order", 1, 1, 1)
+      GameTooltip:AddLine("Role / Class / A-Z: healers, DPS, tanks, then unassigned; class and name alphabetically within each role. Secret mana uses this order too. Lowest/Highest first uses readable mana percentages.", 0.8, 0.8, 0.8, true)
       GameTooltip:Show()
     end
   end)
@@ -2560,7 +2494,7 @@ local function CreateOptionsUI()
     db.showInnervateMarkers = not db.showInnervateMarkers
   end)
   control(alerts, "test", "Check group chat", 140, function()
-    local channel = GetAlertChatChannel()
+    local channel = GetGroupChannel()
     local result
     if not channel then
       result = "Join a party or raid to send a test."
@@ -2591,7 +2525,6 @@ local function CreateOptionsUI()
   end)
   control(minimap, "autogroup", "Hide when solo", 76, function()
     db.autoGroupVisibility = not db.autoGroupVisibility
-    ApplyAutoGroupVisibility()
     ApplyFrameSettings()
   end)
   control(minimap, "reset", "Window / icon position", 108, ResetPosition):SetText("Reset position")
@@ -2640,7 +2573,10 @@ local function BackgroundUpdate(_, elapsed)
     end
   end
 
-  if dirty then
+  -- Power events are hints, not a reliable clock on restricted clients.
+  -- Refresh visible UI at the existing 5 Hz cadence so spending, regeneration,
+  -- secret display sinks, sorting and averages cannot retain an old snapshot.
+  if dirty or mainFrame:IsShown() then
     dirty = false
     if mainFrame:IsShown() then
       Render()
@@ -2883,6 +2819,9 @@ eventFrame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
       if db.autoGroupVisibility ~= false then db.visible = true end
       db.visibilityVersion = 1
     end
+    if db.sortVersion ~= 1 then
+      db.sort, db.sortVersion = "roles", 1
+    end
     CopyDefaults(db, DEFAULTS)
     SyncMinimapSettings()
     RegisterAddonPrefix()
@@ -2891,7 +2830,6 @@ eventFrame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
     CreateRoleOverrideUI()
     CreateOptionsUI()
     CreateMinimapButton()
-    ApplyAutoGroupVisibility()
     ApplyFrameSettings()
 
     SLASH_RAIDMANAFOREVER1 = "/raidmana"
@@ -2967,10 +2905,10 @@ eventFrame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
   end
 
   if event == "PLAYER_ENTERING_WORLD" or event == "RAID_ROSTER_UPDATE" or event == "PARTY_MEMBERS_CHANGED" or event == "GROUP_ROSTER_UPDATE" then
-    ApplyAutoGroupVisibility()
     ApplyFrameSettings()
     if not IsInGroupNow() then
       wipe(addonMessageQueue)
+      lastAutoAnnouncer, lastAutoRoster = nil, nil
     end
     local selfKey = GetPlayerKey()
     if selfKey then

@@ -1,5 +1,16 @@
 Raid Mana Forever Changelog
 
+v0.1.0-beta.8
+- Refreshes visible mana every 0.2 seconds without depending on power events. Supports client-evaluated secret percentage colors, with a neutral fallback on unsupported builds.
+- Defaults new and existing settings to healers, DPS, tanks, then unassigned, ordered by class and full name within each role. Secret mana falls back to this order; optional low/high mana preferences resume when readable.
+- Auto prefers a discovered addon-running leader, otherwise the alphabetically first connected addon user. Restricted sync retains an established election only for an unchanged connected roster/leader; it no longer forces leader-only fallback.
+- Consolidates druid form and Innervate aura reads into one scan per druid refresh, reused by visibility and status markers.
+- Queues healer identity/stage metadata only; messages and Innervate recommendations are built from current state at delivery.
+- Removes the redundant druid-availability preflight and merges Auto announcer roster/leader discovery into one traversal.
+- Shares role resolution across the list, healer filters, drafts, and alert validation.
+- Skips unchanged settings text/enable writes and repeated frame/role-permission updates.
+- Adds regression checks for aura scan counts, form/restriction transitions, settings writes, and delivery-time caster readiness.
+
 v0.1.0-beta.7
 - Connects Raid Mana Forever to CurseForge project 1839975 in addon metadata and the release workflow.
 - Tagged releases upload to CurseForge when the CF_API_KEY repository secret is configured.

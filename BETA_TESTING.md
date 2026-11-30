@@ -10,10 +10,11 @@ Record the exact client build with `/dump GetBuildInfo()` before each pass. The 
 - Test solo → party → raid → leave group; Hide when solo must suppress the window without changing your manual visibility preference. Hide it manually while grouped, change the roster, and confirm it stays hidden. Show it again and confirm current percentages appear immediately.
 - Include a mana user and a Warrior or Rogue; only mana users should appear.
 - Include two players with the same first name and different surnames; rows, overrides, alerts, and synchronization must remain distinct.
-- Enter ordinary combat and a dungeon encounter. If percentages are secret, confirm the header says `order paused (secret)` and the Mana order control explains the pause. If only raw totals are secret but percentages are readable, ordering should still work and the header says `totals restricted`. No arithmetic/secret-value error is acceptable.
+- Enter ordinary combat and a dungeon encounter. If percentages are secret, confirm the header says `roles/classes (secret)` and the Player order control shows `Role / Class / A-Z`. Verify healers, DPS, tanks, then unassigned, with classes and full names alphabetical within each role. If only raw totals are secret but percentages are readable, optional mana ordering should still work and the header says `totals restricted`. No arithmetic/secret-value error is acceptable.
 - With raw data readable, choose both Lowest first and Highest first and verify actual row order. Repeat when only percentages are readable, then confirm a paused preference resumes after restrictions end.
-- On a realm that restricts addon synchronization, test visible group announcements separately: Send test must still attempt visible chat, hidden sync stays blocked, and Auto explains its leader-only fallback. Confirm actual chat lockdown and rejected sends still stop/retry appropriately.
+- On a realm that restricts addon synchronization, test visible group announcements separately: Send test must still attempt visible chat and hidden sync stays blocked. Auto should retain its previously agreed sender for an unchanged connected roster/leader, or wait for discovery if no valid agreement exists. Confirm a non-addon leader never becomes the assumed sender and actual chat lockdown still pauses sending.
 - Confirm full restricted mana shows `100.0%` and half mana shows `50.0%`, never `1.0%` or `0.5%`.
+- With secret percentages, spend/regenerate across 10%, 25%, and 70%. On color-curve-capable builds the percentage should change red/orange/yellow/green while role/class/name ordering remains active. Confirm no secret-value errors; an unsupported color API should retain readable blue percentage text.
 - Confirm the native minimap button appears without any library addons; left-click toggles the frame, right-click opens options, and dragging persists.
 - Confirm the AddOn Compartment entry opens the same options panel.
 - Open each of the four settings sections; confirm labels, controls, help text, and status do not overlap.
@@ -26,6 +27,7 @@ Record the exact client build with `/dump GetBuildInfo()` before each pass. The 
 ## Readable-data behavior
 
 - Compare displayed percentages with Blizzard unit frames.
+- Spend mana below 10%, down to zero, then regenerate with the window visible. Repeat in combat and under restrictions; values must keep moving without reopening the window. Verify readable sorting and averages follow recovery. Check a full raid for frame-time impact from the 0.2-second visible refresh.
 - Cross 70%, 40%, 25%, 20%, and 10% thresholds.
 - Verify weighted/mean averages and low/high sorting.
 - Cause an 8%+ mana drop; the drop marker should clear after about three seconds.

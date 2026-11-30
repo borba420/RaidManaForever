@@ -1,6 +1,7 @@
 local secretMana = {}
 local secretFraction = {}
 local secretPercent = {}
+local secretDisplayPercent = 100
 local restrictionsEnabled = false
 local restrictPlayer = false
 local percentValuesReadable = false
@@ -74,11 +75,11 @@ local function newFontString()
   function fontString:SetPoint(...) self.point = { ... } end
   function fontString:ClearAllPoints() self.point = nil end
   function fontString:SetFontObject(value) self.fontObject = value end
-  function fontString:SetText(value) self.text = value end
+  function fontString:SetText(value) self.text = value; self.textWrites = (self.textWrites or 0) + 1 end
   function fontString:SetTextColor(...) self.color = { ... } end
   function fontString:SetFormattedText(formatString, value)
     if value == secretPercent then
-      self.text = "100.0%"
+      self.text = string.format("%.1f%%", secretDisplayPercent)
       self.formattedSecret = true
       self.formattedScaled = true
     elseif value == secretFraction then
@@ -148,7 +149,7 @@ local function newFrame(name)
   function frame:IsShown() return self.shown end
   function frame:StartMoving() self.moving = true end
   function frame:StopMovingOrSizing() self.moving = false end
-  function frame:SetText(value) self.text = value end
+  function frame:SetText(value) self.text = value; self.textWrites = (self.textWrites or 0) + 1 end
   function frame:SetEnabled(value) self.enabled = value end
   function frame:SetHighlightTexture(value) self.highlightTexture = value end
   function frame:GetCenter() return 100, 100 end
@@ -206,8 +207,21 @@ RAID_CLASS_COLORS = {
   PRIEST = { r = 1, g = 1, b = 1 },
   WARRIOR = { r = 0.78, g = 0.61, b = 0.43 },
 }
-Enum = { PowerType = { Mana = 0 }, LuaCurveType = { Linear = 0 } }
+Enum = { PowerType = { Mana = 0 }, LuaCurveType = { Linear = 0, Step = 1 } }
 CurveConstants = { ScaleTo100 = {} }
+local colorCurveFailure = false
+function CreateColor(r, g, b, a)
+  return { GetRGBA = function() return r, g, b, a end }
+end
+C_CurveUtil = {
+  CreateColorCurve = function()
+    return {
+      points = {}, isColorCurve = true,
+      SetType = function(self, value) self.curveType = value end,
+      AddPoint = function(self, x, color) self.points[#self.points + 1] = { x, color } end,
+    }
+  end,
+}
 Constants = {
   CharacterNameSeparatorConsts = {
     CHARACTERNAME_SURNAME_SEPARATOR = "-",
@@ -264,6 +278,15 @@ function UnitPower(unit)
   return units[unit].mana
 end
 function UnitPowerPercent(unit, _, _, curve)
+  if curve and curve.isColorCurve then
+    if colorCurveFailure then error("color curves unavailable on this build") end
+    local fraction = secretDisplayPercent / 100
+    local color = curve.points[1][2]
+    for _, point in ipairs(curve.points) do
+      if fraction >= point[1] then color = point[2] end
+    end
+    return color
+  end
   if restrictionsEnabled and not percentValuesReadable and (unit ~= "player" or restrictPlayer) then
     return curve == CurveConstants.ScaleTo100 and secretPercent or secretFraction
   end
@@ -624,7 +647,7 @@ restrictionsEnabled = true
 restrictPlayer = true
 onEvent(eventFrame, "ADDON_RESTRICTION_STATE_CHANGED")
 onUpdate(eventFrame, 0.3)
-assert(mainFrame.fontStrings[1].text == "Mana (All): order paused (secret)", "restricted header did not explain paused ordering")
+assert(mainFrame.fontStrings[1].text == "Mana (All): roles/classes (secret)", "restricted header did not explain role/class ordering")
 local formattedSecret = false
 local formattedScaled = false
 local formattedUnscaled = false
@@ -694,6 +717,14 @@ local function displayedNames()
   return table.concat(names, "\n")
 end
 assert(displayValue("Ada-Ash"):find("80.0%", 1, true))
+-- Power events can be absent during client restrictions. Visible values must
+-- still follow spending and regeneration, including a completely empty bar.
+for _, mana in ipairs({ 18, 2, 0, 8, 60, 160 }) do
+  units.party1.mana = mana
+  tick(0.3)
+  assert(displayValue("Ada-Ash"):find(string.format("%.1f%%", mana / 2), 1, true),
+    "visible mana froze without a power event at " .. mana)
+end
 SlashCmdList.RAIDMANAFOREVER("hide")
 units.party1.mana = 40
 onEvent(eventFrame, "UNIT_POWER_UPDATE", "party1", "MANA")
@@ -1077,6 +1108,25 @@ for _ = 1, 3 do tick(1.2) end
 assert(snapshotsSent() == snapshotsBeforeOutsider, "a non-member triggered role synchronization")
 
 -- Visible group chat and hidden addon synchronization have separate policies.
+-- With a non-addon leader, alphabetic order applies only to discovered addon
+-- users. An alphabetically earlier peer takes priority over this client.
+units.player.leader, units.party1.leader, units.party2.leader = false, false, true
+units.player.role, units.player.mana, units.party1.role = "HEALER", 80, "DAMAGER"
+SlashCmdList.RAIDMANAFOREVER("sender auto")
+resetAlertScenario()
+onEvent(eventFrame, "CHAT_MSG_ADDON", "RMFOREVER1", "PING", "PARTY", "Ada-Ash")
+tick(0.3); tick(3.1)
+units.player.mana = 5
+tick(0.3); tick(1.5)
+assert(#chatMessages == 0, "Auto ignored the alphabetically first addon user when the leader had no addon")
+units.party1.connected = false
+onEvent(eventFrame, "UNIT_CONNECTION", "party1", false)
+tick(0.3); tick(3.1); tick(1.5)
+assert(#chatMessages == 1, "Auto did not elect the next connected addon user alphabetically")
+SlashCmdList.RAIDMANAFOREVER("alerts off")
+units.player.mana, units.player.role, units.party1.role = 80, "DAMAGER", "HEALER"
+units.party1.connected, units.party2.leader = true, false
+
 outgoingChatRestricted, chatLocked = true, false
 units.player.leader, units.party1.leader = true, false
 SlashCmdList.RAIDMANAFOREVER("sender leader")
@@ -1087,16 +1137,22 @@ tick(0.3); tick(1.5)
 assert(#chatMessages == 1, "addon-sync restrictions incorrectly blocked a visible healer announcement")
 assert(#addonMessages == commsBeforeVisibleAlert, "restricted hidden addon messages were transmitted")
 units.player.leader, units.party1.leader = false, true
+outgoingChatRestricted = false
 SlashCmdList.RAIDMANAFOREVER("sender auto")
+resetAlertScenario()
+tick(3.1)
+outgoingChatRestricted = true
 resetAlertScenario()
 units.party1.mana = 40
 tick(0.3); tick(3.1); tick(1.5)
-assert(#chatMessages == 0, "Auto elected a follower without working peer synchronization")
+assert(#chatMessages == 1, "Auto did not retain its addon-running follower when the leader had no discovered addon")
 optionsFrame:Show(); tick(0.3)
-assert(statusText.text:find("leader-only fallback", 1, true), "restricted-sync Auto fallback was not explained")
+assert(statusText.text:find("agreed announcer", 1, true), "restricted-sync Auto selection was not explained")
 units.player.leader, units.party1.leader = true, false
+resetAlertScenario()
+units.party1.mana = 40
 tick(0.3); tick(1.5)
-assert(#chatMessages == 1, "Auto leader fallback did not announce over working visible chat")
+assert(#chatMessages == 0, "Auto guessed an announcer from leadership after discovery became unavailable")
 resetAlertScenario()
 chatLocked = true
 units.party1.mana = 40
@@ -1122,8 +1178,25 @@ RaidManaForeverSetting_sort.scripts.OnClick(); tick(0.3)
 assert(mainFrame.fontStrings[2].text:find("Ada-Ash", 1, true), "mana order settings control did not reorder rows")
 restrictionsEnabled, restrictPlayer = true, true
 onEvent(eventFrame, "ADDON_RESTRICTION_STATE_CHANGED"); tick(0.3)
-assert(RaidManaForeverSetting_sort.enabled == false and RaidManaForeverSetting_sort.text:find("Paused", 1, true),
-  "secret percentages did not visibly pause sorting")
+assert(RaidManaForeverSetting_sort.enabled and RaidManaForeverSetting_sort.text == "Role / Class / A-Z",
+  "secret percentages did not use role/class ordering")
+for _, pct in ipairs({ 9, 1, 0, 15, 100 }) do
+  secretDisplayPercent = pct
+  tick(0.3)
+  assert(displayValue("Ada-Ash") == string.format("%.1f%%", pct),
+    "secret display sink retained a stale percentage without a power event")
+end
+for _, case in ipairs({ { 9, 1, 0.2 }, { 10, 1, 0.55 }, { 24, 1, 0.55 },
+  { 25, 1, 1 }, { 69, 1, 1 }, { 70, 0.2, 1 } }) do
+  secretDisplayPercent = case[1]
+  tick(0.3)
+  local color = mainFrame.fontStrings[3].color
+  assert(color[1] == case[2] and color[2] == case[3], "secret urgency color did not update at " .. case[1])
+end
+colorCurveFailure = true
+tick(0.3)
+assert(mainFrame.fontStrings[3].color[1] == 0.35, "unsupported color API did not preserve neutral fallback")
+colorCurveFailure, secretDisplayPercent = false, 100
 SlashCmdList.RAIDMANAFOREVER("sort high"); tick(0.3)
 assert(RaidManaForeverDB.sort == "high", "paused sorting lost the requested preference")
 percentValuesReadable = true
@@ -1133,6 +1206,12 @@ assert(RaidManaForeverSetting_sort.enabled and mainFrame.fontStrings[2].text:fin
 SlashCmdList.RAIDMANAFOREVER("sort low"); tick(0.3)
 assert(mainFrame.fontStrings[2].text:find("Ada-Ash", 1, true)
   and displayValue("Ada-Ash"):find("20.0%", 1, true), "percent-only lowest-first ordering or display was incorrect")
+units.party1.mana = 180
+tick(0.3)
+assert(mainFrame.fontStrings[2].text:find("Ada-Oak", 1, true)
+  and displayValue("Ada-Ash"):find("90.0%", 1, true), "percent-only recovery did not update values and ordering without an event")
+units.party1.mana = 40
+tick(0.3)
 SlashCmdList.RAIDMANAFOREVER("message")
 assert(chatDrafts[#chatDrafts]:find("Ada-Ash 20.0%", 1, true), "manual message ignored a readable percentage")
 resetAlertScenario()
@@ -1184,6 +1263,125 @@ assert(dragRow.mouseEnabled == false, "locked rows must remain click-through")
 dragRow.scripts.OnDragStart(dragRow)
 assert(not mainFrame.moving, "locked row still allowed dragging")
 
+-- Deep-cleanup behavior and cost guard: one current aura walk per druid,
+-- with form/Innervate changes visible on the next refresh.
+SlashCmdList.RAIDMANAFOREVER("alerts off")
+SlashCmdList.RAIDMANAFOREVER("view all")
+SlashCmdList.RAIDMANAFOREVER("show")
+raidRosterCount = 0
+restrictionsEnabled, restrictPlayer, aurasRestricted, auraIndexRestricted, auraApiFailure = false, false, false, false, false
+units.player.classFile, units.player.level = "DRUID", 40
+units.party1.classFile, units.party1.level = "DRUID", 40
+units.player.dead, units.party1.dead = false, false
+units.player.connected, units.party1.connected = true, true
+auraByUnit.player, auraByUnit.party1 = nil, nil
+RaidManaForeverDB.showInnervateMarkers = true
+ownCooldown = { startTime = 0, duration = 0, isEnabled = true, modRate = 1 }
+tick(0.3)
+local auraCallsBefore = auraApiCalls
+tick(0.3)
+assert(auraApiCalls - auraCallsBefore == 2, "display re-scanned the same druid auras within one refresh")
+auraByUnit.party1 = { name = "Cat Form", spellId = 768 }
+tick(0.3)
+assert(not displayValue("Ada-Ash"), "cached aura state left a cat-form druid visible")
+local previousAuraPredicate = C_Secrets.ShouldUnitAuraIndexBeSecret
+C_Secrets.ShouldUnitAuraIndexBeSecret = function(unit, index) return unit == "party1" and index == 2 end
+tick(0.3)
+assert(not displayValue("Ada-Ash"), "a later restricted aura erased an already observed hidden form")
+C_Secrets.ShouldUnitAuraIndexBeSecret = previousAuraPredicate
+auraByUnit.party1 = { name = "Moonkin Form", spellId = 24858 }
+tick(0.3)
+assert(displayValue("Ada-Ash"), "non-hidden form was incorrectly removed from the mana list")
+auraByUnit.party1 = { name = "Innervate", spellId = 29166 }
+tick(0.3)
+assert(displayedNames():find(":14:14:", 1, true), "current Innervate aura marker missing")
+auraApiFailure = true
+tick(0.3)
+assert(not displayedNames():find(":14:14:", 1, true), "failed aura read retained the old Innervate marker")
+auraApiFailure, auraByUnit.party1 = false, nil
+tick(0.3)
+optionsFrame:Show()
+tick(0.3)
+local viewWrites = RaidManaForeverSetting_view.textWrites
+tick(0.3)
+assert(RaidManaForeverSetting_view.textWrites == viewWrites, "unchanged settings were rewritten on every refresh")
+SlashCmdList.RAIDMANAFOREVER("view healers")
+tick(0.3)
+assert(RaidManaForeverSetting_view.text == "Healers", "settings cache hid a changed view")
+optionsFrame:Hide()
+
+-- Queue only identity/stage metadata: caster recommendations must use current
+-- readiness at delivery, including when a ready caster changes after enqueue.
+units.party1.classFile, units.party1.role = "PRIEST", "HEALER"
+units.player.leader = true
+SlashCmdList.RAIDMANAFOREVER("sender leader")
+wipe(RaidManaForeverDB.roleOverrides)
+ownCooldown = { startTime = 0, duration = 0, isEnabled = true, modRate = 1 }
+RaidManaForeverDB.innervateCooldowns["ada-oak"] = nil
+resetAlertScenario()
+units.party1.mana = 10
+tick(0.3); tick(1.5)
+assert(#chatMessages == 1 and chatMessages[1].message:find("Innervate now Ada-Oak", 1, true),
+  "ready Innervate caster was lost after removing the redundant preflight")
+resetAlertScenario()
+units.party1.mana = 10
+tick(0.3)
+ownCooldown = { startTime = now, duration = 360, isEnabled = true, modRate = 1 }
+tick(1.5)
+assert(#chatMessages == 1 and not chatMessages[1].message:find("Innervate", 1, true),
+  "queued warning reused a stale caster recommendation")
+SlashCmdList.RAIDMANAFOREVER("alerts off")
+
+-- Role/class/name ordering is independent of mana and uses readable metadata
+-- even when every mana value is secret. Unassigned roles stay unassigned.
+SlashCmdList.RAIDMANAFOREVER("sort roles")
+SlashCmdList.RAIDMANAFOREVER("view all")
+raidRosterCount = 6
+local roleRoster = {
+  { "Zed", "PRIEST", "HEALER" }, { "Bea", "DRUID", "HEALER" },
+  { "Ada", "DRUID", "HEALER" }, { "Aaron", "PRIEST", "DAMAGER" },
+  { "Aaa", "DRUID", "TANK" }, { "Aardvark", "MAGE", "NONE" },
+}
+for i, member in ipairs(roleRoster) do
+  units["raid" .. i] = { firstName = member[1], surname = "Test", classFile = member[2],
+    role = member[3], level = 40, mana = i, maxMana = 100, connected = true }
+end
+local expectedRoles = { "Ada", "Bea", "Zed", "Aaron", "Aaa", "Aardvark" }
+for _, secret in ipairs({ false, true }) do
+  restrictionsEnabled, restrictPlayer = secret, secret
+  onEvent(eventFrame, "GROUP_ROSTER_UPDATE")
+  tick(0.3)
+  for i, name in ipairs(expectedRoles) do
+    assert(mainFrame.fontStrings[i * 2].text:find(name .. "-Test", 1, true),
+      "role/class/name order failed at row " .. i)
+  end
+end
+SlashCmdList.RAIDMANAFOREVER("set Zed-Test tank")
+tick(0.3)
+assert(mainFrame.fontStrings[10].text:find("Zed-Test", 1, true), "role override did not reorder a secret-mana row")
+SlashCmdList.RAIDMANAFOREVER("remove Zed-Test")
+for i = 1, raidRosterCount do units["raid" .. i] = nil end
+restrictionsEnabled, restrictPlayer = false, false
+
+-- Worst-size display: aura work grows once per druid, not once for every
+-- consumer of form/Innervate state. This measures API calls, not frame time.
+SlashCmdList.RAIDMANAFOREVER("view all")
+raidRosterCount = 40
+for i = 1, raidRosterCount do
+  units["raid" .. i] = {
+    firstName = "Druid" .. i, surname = "Test", classFile = "DRUID", level = 40,
+    mana = 80, maxMana = 100, role = "DAMAGER", connected = true, leader = i == 1,
+  }
+end
+onEvent(eventFrame, "GROUP_ROSTER_UPDATE")
+auraCallsBefore = auraApiCalls
+tick(0.3)
+assert(auraApiCalls - auraCallsBefore == 40, "40-player display repeated druid aura scans")
+for i = 1, raidRosterCount do units["raid" .. i] = nil end
+raidRosterCount = 0
+onEvent(eventFrame, "GROUP_ROSTER_UPDATE")
+tick(0.3)
+
 -- Upgrading from a version that persisted automatic solo hiding must not leave
 -- the addon permanently hidden. A new explicit hide persists on later loads.
 local function reloadVisibility(saved)
@@ -1198,10 +1396,14 @@ local function reloadVisibility(saved)
   error("reload event frame missing")
 end
 local upgraded = reloadVisibility({ visible = false, autoGroupVisibility = true })
+assert(RaidManaForeverDB.sort == "roles" and RaidManaForeverDB.sortVersion == 1,
+  "existing settings did not adopt the role/class/name default")
 assert(RaidManaForeverDB.visible and RaidManaForeverDB.visibilityVersion == 1 and upgraded:IsShown(),
   "legacy auto-hidden state became a permanent manual hide")
 SlashCmdList.RAIDMANAFOREVER("hide")
+SlashCmdList.RAIDMANAFOREVER("sort high")
 local hiddenReload = reloadVisibility(RaidManaForeverDB)
+assert(RaidManaForeverDB.sort == "high", "role-order migration overwrote a later explicit sorting choice")
 assert(not RaidManaForeverDB.visible and not hiddenReload:IsShown(), "new manual hide was lost on reload")
 local legacyManual = reloadVisibility({ visible = false, autoGroupVisibility = false })
 assert(not RaidManaForeverDB.visible and not legacyManual:IsShown(), "legacy explicit hide was not preserved")
