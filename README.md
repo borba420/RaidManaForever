@@ -29,6 +29,8 @@ Settings are grouped into Display, Healer Alerts, Roles, and Minimap. The alert-
 
 Automatic healer announcements require readable mana and client permission to send chat. During Forever restrictions, percentages can remain visible while automatic LOW/CRITICAL messages are unavailable.
 
+In Display, turn **Show mana header** off to hide the mana summary while keeping the player list and alert status visible. Empty-state explanations still appear. The setting defaults to On and is saved between sessions.
+
 While the mana window is visible, percentages, averages, and sorting refresh every 0.2 seconds even when the client omits power-change events. This includes spending down to zero, regeneration, and restricted percentages passed directly to the display. Secret percentages cannot drive mana-based sorting or threshold alerts; role/class/name sorting remains active.
 
 On clients supporting power color curves, secret percentages now change color through the client's own curve evaluation: red below 10%, orange below 25%, yellow below 70%, and green from 70%. The addon passes the resulting color straight to the percentage text without reading its components or using it to reorder rows. Older builds retain blue text if the color API is unavailable. This helps identify low mana during restrictions; it does not restore percentage sorting.
