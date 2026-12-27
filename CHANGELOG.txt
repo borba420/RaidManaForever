@@ -1,5 +1,10 @@
 Raid Mana Forever Changelog
 
+v0.1.0-beta.9
+- Adds Show mana header under Display. Turn it off to hide the summary (including the restricted mana title) while keeping player mana rows and alert status visible.
+- Reclaims the header's 16-pixel space, preserves readable and compact layouts, and remembers the setting across reloads. Empty player/healer views retain their explanation.
+- Tests cover readable and secret mana, row alignment, settings migration, and persistence.
+
 v0.1.0-beta.8
 - Refreshes visible mana every 0.2 seconds without depending on power events. Supports client-evaluated secret percentage colors, with a neutral fallback on unsupported builds.
 - Defaults new and existing settings to healers, DPS, tanks, then unassigned, ordered by class and full name within each role. Secret mana falls back to this order; optional low/high mana preferences resume when readable.
