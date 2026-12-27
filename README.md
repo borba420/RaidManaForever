@@ -4,7 +4,7 @@ The separate [Blacklisted: Forever](https://github.com/borba420/BlacklistForever
 
 ![Raid Mana Forever logo](RaidManaForever.png)
 
-Raid Mana Forever is a lightweight party/raid mana overview for World of Warcraft: Forever. This beta port is based on RaidManaTBC v1.0.12 and targets interface `16001`. The last documented client build check was `1.60.1.70205`; version `0.1.0-beta.8` passes the mocked regression suite, with live multi-client timing and full-raid performance still requiring verification.
+Raid Mana Forever is a lightweight party/raid mana overview for World of Warcraft: Forever. This beta port is based on RaidManaTBC v1.0.12 and targets interface `16001`. The last documented client build check was `1.60.1.70205`; the mocked regression suite covers the `0.1.0-beta.9` display changes, with live multi-client timing and full-raid performance still requiring verification.
 
 ## Forever compatibility
 
