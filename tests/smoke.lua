@@ -1224,6 +1224,53 @@ onEvent(eventFrame, "ADDON_RESTRICTION_STATE_CHANGED"); tick(0.3)
 assert(RaidManaForeverSetting_sort.enabled, "mana sorting stayed paused after restrictions ended")
 optionsFrame:Hide()
 
+-- The Display setting hides only the populated summary and closes its gap.
+do
+  local toggle = RaidManaForeverSetting_manaHeader
+  local header, row, value = table.unpack(mainFrame.fontStrings)
+  local alertStatus = mainFrame.fontStrings[#mainFrame.fontStrings]
+  local height, rowY, statusY = mainFrame.height, row.point[5], alertStatus.point[5]
+  local line, mana, status = row.text, value.text, alertStatus.text
+  assert(RaidManaForeverDB.showManaHeader and header.shown and toggle.text == "On",
+    "the mana header was not enabled by default")
+  toggle.scripts.OnClick(); tick(0.3)
+  assert(not header.shown and toggle.text == "Off" and mainFrame:IsShown(),
+    "header-only setting did not hide just the mana summary")
+  assert(row.shown and value.shown and row.text == line and value.text == mana and alertStatus.text == status,
+    "hiding the header changed the mana rows or alert status")
+  assert(row.point[5] == rowY + 16 and value.point[5] == row.point[5]
+    and alertStatus.point[5] == statusY + 16 and mainFrame.height == height - 16,
+    "hiding the header did not reclaim its space")
+  for _, frame in ipairs(allFrames) do
+    if frame.parent == mainFrame and frame.fullName and frame.shown then
+      assert(frame.point[5] == row.point[5] or frame.point[5] == row.point[5] - 13,
+        "row hitboxes did not follow the compact layout")
+    end
+  end
+
+  RaidManaForeverSetting_readability.scripts.OnClick(); tick(0.3)
+  assert(not header.shown and row.point[5] == rowY + 15 and value.point[5] == row.point[5],
+    "Roomy mode did not preserve the hidden-header layout")
+  RaidManaForeverSetting_readability.scripts.OnClick(); tick(0.3)
+
+  units.party1.role = "DAMAGER"
+  SlashCmdList.RAIDMANAFOREVER("view healers"); tick(0.3)
+  assert(header.shown and header.text == "No healers detected" and not row.shown and toggle.text == "Off",
+    "an empty healer view lost its explanation or changed the saved preference")
+  units.party1.role = "HEALER"
+  restrictionsEnabled, restrictPlayer = true, true
+  onEvent(eventFrame, "ADDON_RESTRICTION_STATE_CHANGED"); tick(0.3)
+  assert(not header.shown and row.shown and value.shown and value.formattedSecret,
+    "hiding the restricted header changed the healer mana display")
+  restrictionsEnabled, restrictPlayer = false, false
+  onEvent(eventFrame, "ADDON_RESTRICTION_STATE_CHANGED")
+  SlashCmdList.RAIDMANAFOREVER("view all"); tick(0.3)
+  toggle.scripts.OnClick(); tick(0.3)
+  assert(header.shown and toggle.text == "On" and row.point[5] == rowY
+    and alertStatus.point[5] == statusY and mainFrame.height == height,
+    "turning the header back on did not restore the layout")
+end
+
 -- Native minimap buttons honor square maps, and cede dragging/positioning when
 -- a collector reparents the button into its own container.
 function GetMinimapShape() return "SQUARE" end
@@ -1407,5 +1454,12 @@ assert(RaidManaForeverDB.sort == "high", "role-order migration overwrote a later
 assert(not RaidManaForeverDB.visible and not hiddenReload:IsShown(), "new manual hide was lost on reload")
 local legacyManual = reloadVisibility({ visible = false, autoGroupVisibility = false })
 assert(not RaidManaForeverDB.visible and not legacyManual:IsShown(), "legacy explicit hide was not preserved")
+
+assert(RaidManaForeverDB.showManaHeader, "legacy settings did not get a visible header")
+RaidManaForeverSetting_manaHeader.scripts.OnClick()
+reloadVisibility(RaidManaForeverDB)
+RaidManaForeverOptionsFrame:Show()
+assert(RaidManaForeverDB.showManaHeader == false and RaidManaForeverSetting_manaHeader.text == "Off",
+  "a hidden header was not preserved on reload")
 
 print("RaidManaForever smoke tests passed")

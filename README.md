@@ -4,7 +4,7 @@ The separate [Blacklisted: Forever](https://github.com/borba420/BlacklistForever
 
 ![Raid Mana Forever logo](RaidManaForever.png)
 
-Raid Mana Forever is a lightweight party/raid mana overview for World of Warcraft: Forever. This beta port is based on RaidManaTBC v1.0.12 and targets interface `16001`. The last documented client build check was `1.60.1.70205`; version `0.1.0-beta.8` passes the mocked regression suite, with live multi-client timing and full-raid performance still requiring verification.
+Raid Mana Forever is a lightweight party/raid mana overview for World of Warcraft: Forever. This beta port is based on RaidManaTBC v1.0.12 and targets interface `16001`. The last documented client build check was `1.60.1.70205`; the mocked regression suite covers the `0.1.0-beta.9` display changes, with live multi-client timing and full-raid performance still requiring verification.
 
 ## Forever compatibility
 
@@ -28,6 +28,8 @@ The core frame and minimap button have no external dependency. When LibDataBroke
 Settings are grouped into Display, Healer Alerts, Roles, and Minimap. The alert-status readout explains why messages are waiting or blocked, and the main window also shows a compact status. Enable group announcements in Healer Alerts, choose Leader only or Auto single sender, and use Send test to check group chat. The test uses a sample message; it does not test secret mana thresholds. Existing saved settings are preserved, including alerts being switched off.
 
 Automatic healer announcements require readable mana and client permission to send chat. During Forever restrictions, percentages can remain visible while automatic LOW/CRITICAL messages are unavailable.
+
+In Display, turn **Show mana header** off to hide the mana summary while keeping the player list and alert status visible. Empty-state explanations still appear. The setting defaults to On and is saved between sessions.
 
 While the mana window is visible, percentages, averages, and sorting refresh every 0.2 seconds even when the client omits power-change events. This includes spending down to zero, regeneration, and restricted percentages passed directly to the display. Secret percentages cannot drive mana-based sorting or threshold alerts; role/class/name sorting remains active.
 

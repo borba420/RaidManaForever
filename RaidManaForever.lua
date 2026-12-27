@@ -45,6 +45,7 @@ local ROLE_ORDER = { HEALER = 1, DAMAGER = 2, TANK = 3 }
 
 local DEFAULTS = {
   visible = true,
+  showManaHeader = true,
   locked = false,
   scale = 1.0,
   width = 300,
@@ -70,12 +71,10 @@ local DEFAULTS = {
 }
 
 local LATEST_CHANGELOG = {
-  "v0.1.0-beta.8",
-  "- Default order: healers, DPS, tanks, then unassigned; class and name A-Z.",
-  "- Role/class/name sorting stays active while mana is secret.",
-  "- Auto prefers an addon-running leader, then the first addon user alphabetically.",
-  "- Visible mana refreshes every 0.2 seconds, with client-evaluated urgency colors.",
-  "- Removes duplicate aura scans, discarded alert text, and unchanged settings writes.",
+  "v0.1.0-beta.9",
+  "- Display: Show mana header can hide the summary while leaving player rows and alert status visible.",
+  "- Hidden headers reclaim 16 pixels; the setting persists after reload.",
+  "- Empty views retain their explanatory message, and secret mana remains displayable.",
 }
 
 local db
@@ -85,6 +84,7 @@ local elapsedSinceUpdate = 0
 local mainFrame
 local headerText
 local mainStatusText
+local headerOffset = 0
 local lineHitboxes = {}
 local IsInGroupNow
 local linePool = {}
@@ -1623,7 +1623,18 @@ end
 local function Render()
   local avg, count, restrictedCount = BuildEntries()
   local viewLabel = (db.view == "healers") and "Healers" or "All"
-  if restrictedCount > 0 then
+  -- Keep empty-state explanations even when the optional summary is off.
+  local showHeader = db.showManaHeader or #entries == 0 or (count == 0 and restrictedCount == 0)
+  local offset = showHeader and 0 or 16
+  if offset ~= headerOffset then
+    headerOffset = offset
+    mainStatusText:ClearAllPoints()
+    mainStatusText:SetPoint("TOPLEFT", mainFrame, "TOPLEFT", 6, -22 + offset)
+  end
+
+  if not showHeader then
+    headerText:Hide()
+  elseif restrictedCount > 0 then
     headerText:SetText(string.format(manaSortRestricted and "Mana (%s): roles/classes (secret)" or "Mana (%s): totals restricted", viewLabel))
   elseif #entries == 0 then
     headerText:SetText(db.view == "healers" and "No healers detected" or "No mana users")
@@ -1633,11 +1644,13 @@ local function Render()
     headerText:SetText(string.format("Average Mana (%s): %.1f%%", viewLabel, avg))
   end
 
+  if showHeader then headerText:Show() end
   local fontObject, lineSpacing = GetReadabilitySettings()
   local width = db.width or 300
   headerText:SetWidth(width - 12)
   local shown = math.min(#entries, MAX_LINES)
   for i = 1, shown do
+    local rowY = -24 - (i * lineSpacing) + offset
     local e = entries[i]
     local nameColored = ColorizeName(e.name, e.classFile)
     if e.isDead or e.isOffline then
@@ -1671,13 +1684,13 @@ local function Render()
     linePool[i]:SetFontObject(fontObject)
     linePool[i]:SetWidth(width - 84)
     linePool[i]:ClearAllPoints()
-    linePool[i]:SetPoint("TOPLEFT", mainFrame, "TOPLEFT", 6, -24 - (i * lineSpacing))
+    linePool[i]:SetPoint("TOPLEFT", mainFrame, "TOPLEFT", 6, rowY)
     linePool[i]:SetText(string.format("%s%s%s:", prefix, nameColored, markerSuffix))
     linePool[i]:Show()
 
     valuePool[i]:SetFontObject(fontObject)
     valuePool[i]:ClearAllPoints()
-    valuePool[i]:SetPoint("TOPRIGHT", mainFrame, "TOPRIGHT", -6, -24 - (i * lineSpacing))
+    valuePool[i]:SetPoint("TOPRIGHT", mainFrame, "TOPRIGHT", -6, rowY)
     if e.restricted then
       valuePool[i]:SetTextColor(0.35, 0.75, 1.0, 1.0)
       if e.hasSecretPct then
@@ -1695,7 +1708,7 @@ local function Render()
     if hitbox then
       hitbox.fullName = e.name
       hitbox:SetSize(width - 12, lineSpacing)
-      hitbox:ClearAllPoints(); hitbox:SetPoint("TOPLEFT", mainFrame, "TOPLEFT", 6, -24 - (i * lineSpacing))
+      hitbox:ClearAllPoints(); hitbox:SetPoint("TOPLEFT", mainFrame, "TOPLEFT", 6, rowY)
       hitbox:EnableMouse(not db.locked); hitbox:Show()
     end
   end
@@ -1706,7 +1719,7 @@ local function Render()
     if lineHitboxes[i] then lineHitboxes[i]:Hide() end
   end
 
-  local height = 10 + 32 + (shown * lineSpacing) + 8
+  local height = 10 + 32 + (shown * lineSpacing) + 8 - offset
   if height < 32 then height = 32 end
   mainFrame:SetHeight(height)
 end
@@ -1886,6 +1899,7 @@ local function RefreshOptionsUI()
   SetOptionText(optionsButtons.readability, db.readability == "readable" and "Roomy" or "Compact")
   SetOptionText(optionsButtons.lock, db.locked and "Locked" or "Unlocked")
   SetOptionText(optionsButtons.visible, not db.visible and "Hidden" or (db.autoGroupVisibility and not IsInGroupNow()) and "Hidden (solo)" or "Shown")
+  SetOptionText(optionsButtons.manaHeader, db.showManaHeader and "On" or "Off")
   SetOptionText(optionsButtons.scale, string.format("%.0f%%", (db.scale or 1) * 100))
   SetOptionText(optionsButtons.width, tostring(db.width or 300) .. " px")
   SetOptionText(optionsButtons.minimap, db.minimap.hide and "Hidden" or "Visible")
@@ -2443,10 +2457,10 @@ local function CreateOptionsUI()
   control(display, "view", "Players shown", 44, function()
     db.view = db.view == "all" and "healers" or "all"
   end)
-  control(display, "mode", "Average calculation", 76, function()
+  control(display, "mode", "Average calculation", 73, function()
     db.mode = db.mode == "weighted" and "mean" or "weighted"
   end)
-  local sortControl = control(display, "sort", "Player order", 108, function()
+  local sortControl = control(display, "sort", "Player order", 102, function()
     db.sort = db.sort == "roles" and "low" or db.sort == "low" and "high" or "roles"
   end)
   sortControl:SetEnabled(true)
@@ -2460,26 +2474,30 @@ local function CreateOptionsUI()
     end
   end)
   sortControl:SetScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
-  control(display, "offline", "Show offline players", 140, function() db.showOffline = not db.showOffline end)
-  control(display, "readability", "Row spacing", 172, function()
+  control(display, "offline", "Show offline players", 131, function() db.showOffline = not db.showOffline end)
+  control(display, "readability", "Row spacing", 160, function()
     db.readability = db.readability == "normal" and "readable" or "normal"
   end)
-  control(display, "lock", "Frame movement", 204, function()
+  control(display, "lock", "Frame movement", 189, function()
     db.locked = not db.locked
     ApplyFrameSettings()
   end)
-  control(display, "visible", "Mana window", 236, function()
+  control(display, "visible", "Mana window", 218, function()
     db.visible = not db.visible
     ApplyFrameSettings()
   end)
-  control(display, "scale", "Window scale", 268, function()
+  control(display, "scale", "Window scale", 247, function()
     db.scale = (db.scale or 1) >= 1.49 and 0.7 or math.floor(((db.scale or 1) + 0.1) * 10 + 0.5) / 10
     ApplyFrameSettings()
   end)
-  control(display, "width", "Window width", 300, function()
+  control(display, "width", "Window width", 276, function()
     db.width = (db.width or 300) + 60
     if db.width > 600 then db.width = 260 end
     ApplyFrameSettings()
+  end)
+
+  control(display, "manaHeader", "Show mana header", 305, function()
+    db.showManaHeader = not db.showManaHeader
   end)
 
   local alerts = section("Alerts", "Healer alerts", 330, 64, 344)
