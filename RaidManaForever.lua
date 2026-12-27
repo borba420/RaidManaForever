@@ -71,12 +71,10 @@ local DEFAULTS = {
 }
 
 local LATEST_CHANGELOG = {
-  "v0.1.0-beta.8",
-  "- Default order: healers, DPS, tanks, then unassigned; class and name A-Z.",
-  "- Role/class/name sorting stays active while mana is secret.",
-  "- Auto prefers an addon-running leader, then the first addon user alphabetically.",
-  "- Visible mana refreshes every 0.2 seconds, with client-evaluated urgency colors.",
-  "- Removes duplicate aura scans, discarded alert text, and unchanged settings writes.",
+  "v0.1.0-beta.9",
+  "- Display: Show mana header can hide the summary while leaving player rows and alert status visible.",
+  "- Hidden headers reclaim 16 pixels; the setting persists after reload.",
+  "- Empty views retain their explanatory message, and secret mana remains displayable.",
 }
 
 local db
